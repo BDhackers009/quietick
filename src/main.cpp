@@ -1422,6 +1422,43 @@ bool Renderer::PaintSettings(HWND hwnd, int x, int y, const Theme& theme, const 
   return ok != FALSE;
 }
 
+// UI Automation structure events mark the cached taskbar-button list stale
+// when buttons are added, removed or reordered, so placement reacts within a
+// timer tick without polling the shell several times a minute. A periodic
+// refresh stays as a safety net for shells that do not raise the event.
+constexpr ULONGLONG kTaskbarBusyRefreshMs = 10000;
+static std::atomic<bool> g_taskbarBusyDirty{false};
+
+class TaskbarStructureHandler final : public IUIAutomationStructureChangedEventHandler {
+ public:
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+    if (!out) return E_POINTER;
+    if (riid == __uuidof(IUnknown) ||
+        riid == __uuidof(IUIAutomationStructureChangedEventHandler)) {
+      *out = static_cast<IUIAutomationStructureChangedEventHandler*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *out = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = InterlockedDecrement(&refs_);
+    if (n == 0) delete this;
+    return n;
+  }
+  HRESULT STDMETHODCALLTYPE HandleStructureChangedEvent(IUIAutomationElement*, StructureChangeType,
+                                                        SAFEARRAY*) override {
+    g_taskbarBusyDirty.store(true);
+    return S_OK;
+  }
+
+ private:
+  ~TaskbarStructureHandler() = default;
+  LONG refs_ = 1;
+};
+
 // App state
 
 struct App {
@@ -1453,9 +1490,11 @@ struct App {
   bool feedFallbackLogged = false;
   bool collisionLogged = false;
   ComPtr<IUIAutomation> uia;
+  ComPtr<IUIAutomationElement> uiaBusyRoot;
+  ComPtr<IUIAutomationStructureChangedEventHandler> uiaBusyHandler;
+  bool uiaFailedLogged = false;
   std::vector<anchor::Box> taskbarBusy;
   HWND taskbarBusyFor = nullptr;
-  HWND taskbarBusyForeground = nullptr;
   ULONGLONG taskbarBusyTick = 0;
 
   HWND menuHwnd = nullptr;
@@ -2113,23 +2152,54 @@ static int CollectFeeds(HWND taskbar, const RECT& bar, RECT out[2]) {
   return count;
 }
 
+// Stops listening to the current taskbar root before its handle is replaced.
+static void UnregisterTaskbarBusy(App& app) {
+  if (app.uia && app.uiaBusyRoot && app.uiaBusyHandler) {
+    app.uia->RemoveStructureChangedEventHandler(app.uiaBusyRoot.Get(),
+                                                app.uiaBusyHandler.Get());
+  }
+  app.uiaBusyRoot.Reset();
+  app.uiaBusyHandler.Reset();
+  g_taskbarBusyDirty.store(false);
+}
+
 // Taskbar buttons are XAML elements on current shells (Start, Search, task
 // view, pinned/running apps), not child HWNDs, so read their bounds through UI
-// Automation. The list is cached and refreshed on foreground changes or at
-// most every couple of seconds; a failed read keeps the previous list so a
-// transient shell state cannot make the widget jump onto buttons.
+// Automation. A structure-changed handler flags additions and removals for a
+// refresh on the next timer tick; a periodic refresh is the safety net. A
+// failed read keeps the previous list so a transient shell state cannot make
+// the widget jump onto buttons.
 static void RefreshTaskbarBusy(App& app, const RECT& bar) {
   app.taskbarBusyTick = GetTickCount64();
   if (!app.taskbar) return;
   if (!app.uia) {
-    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&app.uia)))) {
+    HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&app.uia));
+    if (FAILED(hr)) {
       app.uia.Reset();
+      if (!app.uiaFailedLogged) {
+        Log(L"anchor: uia create failed %08lX", (unsigned long)hr);
+        app.uiaFailedLogged = true;
+      }
       return;
     }
   }
   ComPtr<IUIAutomationElement> root;
   if (FAILED(app.uia->ElementFromHandle(app.taskbar, &root)) || !root) return;
+  if (!app.uiaBusyHandler) {
+    ComPtr<IUIAutomationStructureChangedEventHandler> handler;
+    handler.Attach(new TaskbarStructureHandler());
+    HRESULT hr = app.uia->AddStructureChangedEventHandler(
+        root.Get(), TreeScope_Subtree, nullptr, handler.Get());
+    if (SUCCEEDED(hr)) {
+      app.uiaBusyRoot = root;
+      app.uiaBusyHandler = handler;
+      app.uiaFailedLogged = false;
+    } else if (!app.uiaFailedLogged) {
+      Log(L"anchor: uia subscribe failed %08lX", (unsigned long)hr);
+      app.uiaFailedLogged = true;
+    }
+  }
   ComPtr<IUIAutomationCondition> condition;
   if (FAILED(app.uia->CreateTrueCondition(&condition)) || !condition) return;
   ComPtr<IUIAutomationElementArray> items;
@@ -3354,11 +3424,12 @@ static void UpdatePosition(App& app, bool force) {
   const int feedCount = CollectFeeds(app.taskbar, taskbarRect, feedRects);
   HWND foreground = GetForegroundWindow();
   const ULONGLONG busyNow = GetTickCount64();
-  if (app.taskbarBusyFor != app.taskbar || app.taskbarBusyForeground != foreground ||
-      busyNow - app.taskbarBusyTick >= 2000) {
+  if (app.taskbarBusyFor != app.taskbar) UnregisterTaskbarBusy(app);
+  const bool busyDirty = g_taskbarBusyDirty.exchange(false);
+  if (app.taskbarBusyFor != app.taskbar || busyDirty ||
+      busyNow - app.taskbarBusyTick >= kTaskbarBusyRefreshMs) {
     RefreshTaskbarBusy(app, taskbarRect);
     app.taskbarBusyFor = app.taskbar;
-    app.taskbarBusyForeground = foreground;
   }
 
   anchor::Input input;
@@ -3647,6 +3718,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       // result until the next scan.
       app->coverScanTick = 0;
       app->coverScanForeground = nullptr;
+      g_taskbarBusyDirty.store(true);
       // Offset is relative to the tray on a particular monitor/DPI. Once that
       // changes, a persisted offset has a different pixel meaning, so drop it
       // and re-anchor next to the tray instead of drifting over Start/Search.
@@ -3684,6 +3756,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_POWERBROADCAST:
       if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
         StartSampler(*app);
+        g_taskbarBusyDirty.store(true);
         app->coverScanTick = 0;
         app->coverScanForeground = nullptr;
         UpdatePosition(*app, true);
@@ -3718,11 +3791,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
   if (!taskbarCreated) taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   if (msg == taskbarCreated) {
     Log(L"TaskbarCreated");
+    UnregisterTaskbarBusy(*app);
     app->taskbar = nullptr;
     app->tray = nullptr;
     app->taskbarBusy.clear();
     app->taskbarBusyFor = nullptr;
-    app->taskbarBusyForeground = nullptr;
     app->taskbarBusyTick = 0;
     app->collisionLogged = false;
     app->coverScanTick = 0;
@@ -3864,6 +3937,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     DeleteCriticalSection(&app.sampleLock);
   }
   if (mutex) CloseHandle(mutex);
+  UnregisterTaskbarBusy(app);
   app.uia.Reset();
   CoUninitialize();
   return 0;
