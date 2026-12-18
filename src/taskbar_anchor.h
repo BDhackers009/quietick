@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cwchar>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace anchor {
 
@@ -26,6 +28,9 @@ struct Input {
   int insetPx = 0;
   int gapPx = 0;
   bool borderless = false;
+  // Taskbar items (Start, Search, running/pinned buttons) the widget must not
+  // cover when it can fit in free space elsewhere on the bar.
+  std::vector<Box> busy;
 };
 
 struct Result {
@@ -35,6 +40,7 @@ struct Result {
   int offsetY = 0;
   bool widgetRightOfTray = false;
   bool feedFallback = false;
+  bool collisionAvoided = false;
 };
 
 enum class Reason { None, NoAnchor };
@@ -44,11 +50,13 @@ struct Outcome {
   Reason reason = Reason::None;
 };
 
-// Offset is a small nudge away from the tray, not a free position on the bar.
-// A stale or corrupt persisted value (seen at ~1000) can otherwise strand the
-// widget over Start/Search or against the far edge on a larger monitor.
-constexpr int kMaxOffsetDip = 200;
+// Offset is how far the widget has been dragged from the tray, toward the
+// middle of the bar. The old drag clamp allowed crossing the whole bar. Stale
+// offsets no longer strand the widget on a button: Compute relocates it to the
+// nearest free slot.
+constexpr int kMaxOffsetDip = 4000;
 constexpr int kEdgeMarginPx = 2;
+constexpr int kButtonGapPx = 4;
 
 // Shell-owned surfaces that can sit over the taskbar during Start, Search and
 // flyouts, plus TabTip's touch handwriting canvas. None is a fullscreen app:
@@ -71,6 +79,65 @@ inline bool IsShellSurface(const wchar_t* cls) {
   return false;
 }
 
+inline int ChooseFreeX(const Input& in, int desired, int lo, int hi, int widgetTop,
+                       int widgetBottom, bool preferLarger, bool& avoided) {
+  avoided = false;
+  if (hi < lo) return desired;
+  std::vector<std::pair<int, int>> blocked;
+  auto add = [&](const Box& b) {
+    if (b.right <= b.left || b.bottom <= b.top) return;
+    // System tray contents live under the tray anchor and are not barriers.
+    if (b.left >= in.tray.left && b.right <= in.tray.right) return;
+    if (b.bottom <= widgetTop || b.top >= widgetBottom) return;
+    // A gap of kButtonGapPx keeps the widget clear of the item's edge.
+    int l = b.left - kButtonGapPx - in.widgetW + 1;
+    int r = b.right + kButtonGapPx - 1;
+    l = std::max(l, lo);
+    r = std::min(r, hi);
+    if (l <= r) blocked.emplace_back(l, r);
+  };
+  for (const Box& b : in.busy) add(b);
+  const int feedCount = std::min(2, std::max(0, in.feedsCount));
+  for (int i = 0; i < feedCount; ++i) add(in.feeds[i]);
+  if (blocked.empty()) {
+    const int x = std::clamp(desired, lo, hi);
+    avoided = x != desired;
+    return x;
+  }
+  std::sort(blocked.begin(), blocked.end());
+  std::vector<std::pair<int, int>> merged;
+  for (const auto& b : blocked) {
+    if (merged.empty() || b.first > merged.back().second + 1)
+      merged.push_back(b);
+    else
+      merged.back().second = std::max(merged.back().second, b.second);
+  }
+  bool found = false;
+  int best = desired;
+  int bestDist = 0x7fffffff;
+  auto consider = [&](int a, int b) {
+    if (b < a) return;
+    const int x = std::clamp(desired, a, b);
+    const int dist = std::abs(x - desired);
+    if (!found || dist < bestDist ||
+        (dist == bestDist && (preferLarger ? x > best : x < best))) {
+      found = true;
+      best = x;
+      bestDist = dist;
+    }
+  };
+  int cursor = lo;
+  for (const auto& b : merged) {
+    if (b.first > cursor) consider(cursor, b.first - 1);
+    cursor = std::max(cursor, b.second + 1);
+    if (cursor > hi) break;
+  }
+  if (cursor <= hi) consider(cursor, hi);
+  if (!found) return desired;
+  avoided = best != desired;
+  return best;
+}
+
 inline Outcome Compute(const Input& in) {
   if (!in.hasTray) return {std::nullopt, Reason::NoAnchor};
   if (in.tray.right <= in.tray.left || in.tray.bottom <= in.tray.top)
@@ -80,10 +147,7 @@ inline Outcome Compute(const Input& in) {
     return {std::nullopt, Reason::NoAnchor};
 
   const int barH = in.bar.bottom - in.bar.top;
-  // Cap the effective gap at roughly one widget width. Offset is a nudge from
-  // the tray; without this, an oversized value drags the widget into the
-  // search area or clamps it to the far edge of a large external monitor.
-  const int gapPx = std::clamp(in.gapPx, 0, std::max(in.widgetW, 64));
+  const int gapPx = std::max(0, in.gapPx);
   // Reserve kEdgeMarginPx at the top and bottom to match the y clamp below,
   // so the widget fits even the compact 30 px taskbar instead of overflowing.
   const int maxH = std::max(0, barH - 2 * kEdgeMarginPx);
@@ -142,8 +206,21 @@ inline Outcome Compute(const Input& in) {
       }
     }
     r.feedFallback = feedFallback;
+    const int widgetY = in.bar.top + (barH - h) / 2;
+    // Keep the widget in the free space on its side of the tray. A stale or
+    // monitor-dependent offset can otherwise land it over Start, Search or the
+    // task buttons; snap to the nearest gap that fits the whole widget.
+    int lo = minX;
+    int hi = maxX;
+    if (!r.widgetRightOfTray)
+      hi = std::min(hi, in.tray.left - in.widgetW);
+    else
+      lo = std::max(lo, in.tray.right);
+    bool avoided = false;
+    x = ChooseFreeX(in, x, lo, hi, widgetY, widgetY + h, !r.widgetRightOfTray, avoided);
+    r.collisionAvoided = avoided;
     r.x = x;
-    r.y = in.bar.top + (barH - h) / 2;
+    r.y = widgetY;
   } else {
     // Vertical taskbars are not supported; this is the old arithmetic, not a real layout.
     r.y = in.tray.bottom + gapPx;
@@ -158,12 +235,15 @@ inline Outcome Compute(const Input& in) {
   return {r, Reason::None};
 }
 
-inline int DragGap(int startOffsetDip, int startCursorX, int cursorX, float scale,
-                   bool widgetRightOfTray) {
+// Inverse of the tray-gap formula: the persisted offset that places the widget
+// at widgetX. Used while dragging once placement can snap around task buttons.
+inline int OffsetFromX(int widgetX, int trayLeft, int trayRight, int widgetW, float scale,
+                       bool widgetRightOfTray, int baseGapDip) {
   if (!(scale > 0.0f)) scale = 1.0f;
-  const int delta = widgetRightOfTray ? cursorX - startCursorX : startCursorX - cursorX;
-  const int offset = startOffsetDip + (int)std::lround(delta / scale);
-  return std::clamp(offset, 0, kMaxOffsetDip);
+  const int gapPx =
+      widgetRightOfTray ? widgetX - trayRight : trayLeft - widgetX - widgetW;
+  const int gapDip = (int)std::lround(gapPx / scale);
+  return std::clamp(gapDip - baseGapDip, 0, kMaxOffsetDip);
 }
 
 }  // namespace anchor

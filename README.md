@@ -82,6 +82,7 @@ GPU usage comes from the WDDM counters. Some VMs and RDP sessions do not expose 
 ## Known limitations
 
 - Only the primary taskbar is supported.
+- The widget is a topmost overlay drawn above the taskbar, not a taskbar band built into Windows. Placement now keeps it clear of Start, Search and the task buttons when a free gap fits; dragging snaps around buttons instead of parking on them. On a full taskbar with no gap wide enough for the widget it falls back to the nearest edge and can overlap an icon.
 - While Start or Search is open, Windows puts the taskbar above every window, so the widget is covered.
 - The temperature is the warmest ACPI thermal zone, not a core sensor. Accuracy and update rate vary by OEM. Verified on an Acer Predator PHN16-72, which exposed one zone (`\_TZ.TZ00`); an offset against HWiNFO or Core Temp was not measured.
 - The network column follows the default-route interface only; a second NIC or a host-only VM network is not added in.

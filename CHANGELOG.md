@@ -2,6 +2,9 @@
 
 ## 1.1.5
 
+- Placement now avoids Start, Search and the task buttons: the widget picks the nearest gap wide enough for it, and a stale offset from another monitor or DPI no longer pushes it over icons. Dragging snaps around buttons instead of parking over them.
+- Compact 30 px taskbars: the widget is clamped inside the bar instead of overflowing it, and borderless mode stays centered.
+- Opening Search no longer hides the widget as if a fullscreen app covered the taskbar.
 - Right-to-left taskbars: the widget follows the tray to the correct side, and drag and the right-click menu mirror with it.
 - Windows 10 News & Interests / weather buttons are skipped, so the widget no longer covers them.
 - The silent 180 px tray guess is gone. A missing or invalid tray keeps the last valid position instead of moving the widget, and a negative offset is treated as zero at the tray edge.

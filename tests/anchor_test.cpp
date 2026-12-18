@@ -104,15 +104,83 @@ int main() {
          32, 0);
   Expect("gap 40", Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 40), 1532, 8,
          32, 0);
-  Expect("oversized gap capped near tray",
-         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000), 1344, 8, 32, 0);
-  Expect("oversized gap capped near tray borderless",
-         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000, true, 8), 1344, 4,
+  Expect("oversized gap lands at far edge",
+         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000), 4, 8, 32, 0);
+  Expect("oversized gap borderless lands at far edge",
+         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000, true, 8), 4, 4,
          40, 4);
-  // The user's persisted Offset=1006 scaled to 125%: the pure cap must still
-  // keep the widget beside the tray even if no caller-side clamp ran.
-  Expect("stale offset 1006 at 125% capped near tray",
-         Make(Box{0, 0, 2400, 60}, Box{2250, 0, 2400, 60}, true, 285, 40, 1262), 1680, 10, 40, 0);
+  // The user's persisted Offset=1006 scaled to 125% lands in free space left
+  // of the centered buttons; it is no longer capped toward the tray.
+  Expect("offset 1006 at 125% keeps free-slot position",
+         Make(Box{0, 0, 2400, 60}, Box{2250, 0, 2400, 60}, true, 285, 40, 1262), 703, 10, 40, 0);
+
+  {
+    // Live host layout at 125%: Start/Search/task buttons span 500-1419 px on
+    // a 1920 px bar, tray starts at 1516, widget 241 px.
+    anchor::Input base =
+        Make(Box{0, 1140, 1920, 1200}, Box{1516, 1140, 1920, 1200}, true, 241, 40, 5);
+    base.busy.push_back({500, 1140, 1419, 1200});
+    anchor::Input off0 = base;
+    off0.gapPx = 5;  // Offset 0 at 125%: (4 + 0) * 1.25 -> 5
+    Expect("crowded bar default snaps left of buttons", off0, 255, 1150, 40, 0);
+    anchor::Outcome o0 = anchor::Compute(off0);
+    Check(o0.result && o0.result->collisionAvoided, "crowded bar default flagged collision");
+    anchor::Input off200 = base;
+    off200.gapPx = 255;  // Offset 200 at 125%: (4 + 200) * 1.25 -> 255
+    Expect("crowded bar offset 200 still avoids buttons", off200, 255, 1150, 40, 0);
+    anchor::Input off1006 = base;
+    off1006.gapPx = 1263;  // Offset 1006 at 125%
+    Expect("crowded bar offset 1006 sits in far-left free space", off1006, 12, 1150, 40, 0);
+    anchor::Outcome o1006 = anchor::Compute(off1006);
+    Check(o1006.result && !o1006.result->collisionAvoided,
+          "offset 1006 free slot is not a collision");
+    anchor::Input noBusy = base;
+    noBusy.busy.clear();
+    noBusy.gapPx = 5;
+    Expect("without busies default stays beside tray", noBusy, 1270, 1150, 40, 0);
+    // Mirror of the live host layout: tray at the left, buttons to its right.
+    anchor::Input rtl = Make(Box{0, 1140, 1920, 1200}, Box{0, 1140, 404, 1200}, true,
+                             241, 40, 5);
+    rtl.busy.push_back({501, 1140, 1420, 1200});
+    Expect("crowded RTL bar snaps right of buttons", rtl, 1424, 1150, 40, 0, true);
+    anchor::Outcome rtlOut = anchor::Compute(rtl);
+    Check(rtlOut.result && rtlOut.result->collisionAvoided,
+          "crowded RTL bar flagged collision");
+  }
+
+  {
+    // Big external monitor: an old 1006 offset would land over the search
+    // pill (x = 1034-1227 on a 2560 px bar). It must snap to a free gap.
+    anchor::Input in = Make(Box{0, 0, 2560, 48}, Box{2237, 0, 2560, 48}, true, 193, 32, 1010);
+    in.busy.push_back({890, 0, 1900, 48});
+    const anchor::Outcome out = anchor::Compute(in);
+    Check(out.result != std::nullopt, "big monitor has placement");
+    if (out.result) {
+      const anchor::Result& r = *out.result;
+      const int right = r.x + in.widgetW;
+      bool overlaps = false;
+      for (const anchor::Box& b : in.busy)
+        if (r.x < b.right && right > b.left) overlaps = true;
+      Check(r.collisionAvoided && !overlaps, "big monitor snapping avoids busy buttons");
+      Check(r.x == 693, "big monitor snaps to nearest free gap left of group");
+    }
+  }
+
+  {
+    // A free gap between two button groups is used before crossing buttons.
+    anchor::Input in = Make(Box{0, 0, 1000, 48}, Box{900, 0, 1000, 48}, true, 100, 32, 6);
+    in.busy.push_back({0, 0, 300, 48});
+    in.busy.push_back({500, 0, 700, 48});
+    // Desired x = 900 - 6 - 100 = 794, overlaps the 500-700 group (forbidden
+    // 397-703). Free range [704, 896] is nearest; x=794 is already inside it.
+    Expect("free gap right of last group kept", in, 794, 8, 32, 0);
+    in.gapPx = 300;  // desired x = 500, inside the 500-700 group (blocked 397-703)
+    Expect("snap into middle free gap when desired collides", in, 396, 8, 32, 0);
+    in.gapPx = 150;  // desired x = 650, nearer the right free gap [704, 800]
+    Expect("snap into right free gap when desired collides", in, 704, 8, 32, 0);
+    in.gapPx = 600;  // desired x = 200, inside 0-300 group (blocked 4-303)
+    Expect("snap into left free gap when desired collides", in, 304, 8, 32, 0);
+  }
 
   Expect("negative gap clamped",
          Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, -100), 1572, 8, 32, 0);
@@ -142,7 +210,8 @@ int main() {
     ExpectFeedFallback("feeds LTR not fallback", in, false);
     in.feeds[1] = Box{700, 0, 800, 48};
     in.feedsCount = 2;
-    Expect("feeds LTR inboard", in, 594, 8, 32, 0);
+    // The 594 candidate overlaps feed[0] (600-800); snap left of both feeds.
+    Expect("feeds LTR inboard", in, 496, 8, 32, 0);
     in.feeds[0] = Box{0, 0, 40, 48};
     in.feeds[1] = Box{};
     in.feedsCount = 1;
@@ -158,7 +227,8 @@ int main() {
     ExpectFeedFallback("feeds RTL not fallback", in, false);
     in.feeds[1] = Box{200, 0, 300, 48};
     in.feedsCount = 2;
-    Expect("feeds RTL inboard", in, 306, 8, 32, 0, true);
+    // The overlapping feeds occupy 200-400; the nearest free slot is at 404.
+    Expect("feeds RTL inboard", in, 404, 8, 32, 0, true);
     in.feeds[0] = Box{960, 0, 1000, 48};
     in.feeds[1] = Box{};
     in.feedsCount = 1;
@@ -172,18 +242,27 @@ int main() {
          Make(Box{0, 0, 48, 1000}, Box{0, 900, 48, 1000}, false, 40, 32, 6, true, 8), 4, 6, 992,
          480);
 
-  Check(anchor::DragGap(40, 100, 90, 1.0f, false) == 50, "drag LTR moves gap left");
-  Check(anchor::DragGap(40, 90, 100, 1.0f, true) == 50, "drag RTL moves gap right");
-  Check(anchor::DragGap(0, 100, 110, 1.0f, false) == 0, "LTR outward drag clamps at zero");
-  Check(anchor::DragGap(0, 100, 90, 1.0f, true) == 0, "RTL outward drag clamps at zero");
-  Check(anchor::DragGap(0, 100, 100, 1.0f, false) == 0, "zero drag delta");
-  Check(anchor::DragGap(4000, 100, 1000, 1.0f, true) == anchor::kMaxOffsetDip,
-        "drag clamps at max offset");
-  Check(anchor::DragGap(0, 100, 89, 1.25f, false) == 9, "drag rounds at 125%");
-  const int readBack = anchor::DragGap(0, 100, 90, 1.0f, false);
-  Expect("drag gap reproduces x",
-         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, readBack), 1562, 8, 32,
-         0);
+  // Offset is the persisted inverse of the tray gap, derived from the placed x
+  // so dragging stays smooth when collision snapping holds at a button edge.
+  Check(anchor::OffsetFromX(12, 1516, 1920, 241, 1.25f, false, 4) == 1006,
+        "offset inverse reproduces persisted 1006 at 125%");
+  Check(anchor::OffsetFromX(255, 1516, 1920, 241, 1.25f, false, 4) == 812,
+        "offset inverse for crowded bar snap edge");
+  Check(anchor::OffsetFromX(126, 0, 120, 228, 1.0f, true, 4) == 2,
+        "offset inverse RTL right of tray");
+  Check(anchor::OffsetFromX(1560, 1516, 1920, 241, 1.0f, false, 4) == 0,
+        "offset inverse clamps at zero near tray");
+  Check(anchor::OffsetFromX(-4000, 1516, 1920, 241, 1.0f, false, 4) == anchor::kMaxOffsetDip,
+        "offset inverse clamps at max offset");
+  const int dragBack = anchor::OffsetFromX(255, 1516, 1920, 241, 1.25f, false, 4);
+  Expect("drag offset reproduces snapped x",
+         Make(Box{0, 1140, 1920, 1200}, Box{1516, 1140, 1920, 1200}, true, 241, 40,
+              (int)std::lround((4 + dragBack) * 1.25f)),
+         255, 1150, 40, 0);
+  const int dragRtl = anchor::OffsetFromX(126, 0, 120, 228, 1.0f, true, 4);
+  Expect("drag RTL offset reproduces x",
+         Make(Box{0, 0, 1920, 48}, Box{0, 0, 120, 48}, true, 228, 32, 4 + dragRtl), 126, 8, 32,
+         0, true);
 
   // The shell-surface predicate is shared by both cover checks. The real
   // handwriting canvas appends a GUID to the class name; exact shell classes

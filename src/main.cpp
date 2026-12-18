@@ -33,6 +33,7 @@
 #include <dwmapi.h>
 #include <dbt.h>
 #include <wrl/client.h>
+#include <uiautomation.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -55,6 +56,8 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "uiautomationcore.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -232,8 +235,8 @@ static void LoadSettings(Settings& s) {
   s.locked = GetPrivateProfileIntW(L"TaskbarPulse", L"Locked", 0, path.c_str()) != 0;
   s.intervalMs = GetPrivateProfileIntW(L"TaskbarPulse", L"IntervalMs", 1000, path.c_str());
   s.offset = GetPrivateProfileIntW(L"TaskbarPulse", L"Offset", 0, path.c_str());
-  // Offset is a nudge from the tray. A stale or corrupt value from a previous
-  // session/monitor can otherwise strand the widget over the search area.
+  // Offset is how far the widget has been dragged from the tray. Clamp
+  // corrupt values; Compute relocates any offset that would cover a button.
   s.offset = std::clamp(s.offset, 0, anchor::kMaxOffsetDip);
 
   const int legacyWarn = GetPrivateProfileIntW(L"TaskbarPulse", L"WarnPct", 70, path.c_str());
@@ -1442,11 +1445,17 @@ struct App {
   bool hover = false;
   bool dragging = false;
   int dragStartCursorX = 0;
-  int dragStartOffset = 0;
+  int dragStartX = 0;
   int dragMoved = 0;
   bool widgetRightOfTray = false;  // derived from the tray position; default LTR
   bool anchorMissing = false;
   bool feedFallbackLogged = false;
+  bool collisionLogged = false;
+  ComPtr<IUIAutomation> uia;
+  std::vector<anchor::Box> taskbarBusy;
+  HWND taskbarBusyFor = nullptr;
+  HWND taskbarBusyForeground = nullptr;
+  ULONGLONG taskbarBusyTick = 0;
 
   HWND menuHwnd = nullptr;
   bool menuOpen = false;
@@ -2101,6 +2110,47 @@ static int CollectFeeds(HWND taskbar, const RECT& bar, RECT out[2]) {
     lastSignature = signature;
   }
   return count;
+}
+
+// Taskbar buttons are XAML elements on current shells (Start, Search, task
+// view, pinned/running apps), not child HWNDs, so read their bounds through UI
+// Automation. The list is cached and refreshed on foreground changes or at
+// most every couple of seconds; a failed read keeps the previous list so a
+// transient shell state cannot make the widget jump onto buttons.
+static void RefreshTaskbarBusy(App& app, const RECT& bar) {
+  app.taskbarBusyTick = GetTickCount64();
+  if (!app.taskbar) return;
+  if (!app.uia) {
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&app.uia)))) {
+      app.uia.Reset();
+      return;
+    }
+  }
+  ComPtr<IUIAutomationElement> root;
+  if (FAILED(app.uia->ElementFromHandle(app.taskbar, &root)) || !root) return;
+  ComPtr<IUIAutomationCondition> condition;
+  if (FAILED(app.uia->CreateTrueCondition(&condition)) || !condition) return;
+  ComPtr<IUIAutomationElementArray> items;
+  if (FAILED(root->FindAll(TreeScope_Descendants, condition.Get(), &items)) || !items) return;
+  int length = 0;
+  if (FAILED(items->get_Length(&length)) || length <= 0) return;
+  std::vector<anchor::Box> busy;
+  busy.reserve((size_t)length);
+  for (int i = 0; i < length; ++i) {
+    ComPtr<IUIAutomationElement> element;
+    if (FAILED(items->GetElement(i, &element)) || !element) continue;
+    CONTROLTYPEID type = 0;
+    if (FAILED(element->get_CurrentControlType(&type))) continue;
+    if (type != UIA_ButtonControlTypeId && type != UIA_SplitButtonControlTypeId) continue;
+    RECT r{};
+    if (FAILED(element->get_CurrentBoundingRectangle(&r))) continue;
+    if (r.right <= r.left || r.bottom <= r.top) continue;
+    if (r.bottom <= bar.top || r.top >= bar.bottom) continue;
+    if (r.right <= bar.left || r.left >= bar.right) continue;
+    busy.push_back({r.left, r.top, r.right, r.bottom});
+  }
+  if (!busy.empty()) app.taskbarBusy = std::move(busy);
 }
 
 static bool TaskbarVisible(App& app, const RECT& rect) {
@@ -3301,6 +3351,14 @@ static void UpdatePosition(App& app, bool force) {
       (taskbarRect.right - taskbarRect.left) >= (taskbarRect.bottom - taskbarRect.top);
   RECT feedRects[2]{};
   const int feedCount = CollectFeeds(app.taskbar, taskbarRect, feedRects);
+  HWND foreground = GetForegroundWindow();
+  const ULONGLONG busyNow = GetTickCount64();
+  if (app.taskbarBusyFor != app.taskbar || app.taskbarBusyForeground != foreground ||
+      busyNow - app.taskbarBusyTick >= 2000) {
+    RefreshTaskbarBusy(app, taskbarRect);
+    app.taskbarBusyFor = app.taskbar;
+    app.taskbarBusyForeground = foreground;
+  }
 
   anchor::Input input;
   input.bar = {taskbarRect.left, taskbarRect.top, taskbarRect.right, taskbarRect.bottom};
@@ -3320,6 +3378,7 @@ static void UpdatePosition(App& app, bool force) {
   for (int i = 0; i < feedCount; ++i)
     input.feeds[i] = {feedRects[i].left, feedRects[i].top, feedRects[i].right,
                       feedRects[i].bottom};
+  input.busy = app.taskbarBusy;
 
   const anchor::Outcome placement = anchor::Compute(input);
   int x = 0, y = 0;
@@ -3342,6 +3401,11 @@ static void UpdatePosition(App& app, bool force) {
       app.feedFallbackLogged = true;
     }
     if (!placed.feedFallback) app.feedFallbackLogged = false;
+    if (placed.collisionAvoided != app.collisionLogged) {
+      Log(L"anchor: collisionAvoided=%d x=%d busy=%d", placed.collisionAvoided ? 1 : 0,
+          placed.x, (int)app.taskbarBusy.size());
+      app.collisionLogged = placed.collisionAvoided;
+    }
     x = placed.x;
     y = placed.y;
     changed =
@@ -3363,7 +3427,6 @@ static void UpdatePosition(App& app, bool force) {
   // second, or immediately when the foreground window changes. A drag or a
   // repaint must not bypass this; only the foreground and the timer do.
   const ULONGLONG coverNow = GetTickCount64();
-  HWND foreground = GetForegroundWindow();
   if (foreground != app.coverScanForeground || coverNow - app.coverScanTick >= 1000) {
     app.coverScanForeground = foreground;
     app.coverScanTick = coverNow;
@@ -3453,9 +3516,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         int moved = delta < 0 ? -delta : delta;
         if (moved > app->dragMoved) app->dragMoved = moved;
         if (app->settings.locked) return 0;
-        const int offset =
-            anchor::DragGap(app->dragStartOffset, app->dragStartCursorX, pt.x,
-                            app->taskbarDpi / 96.0f, app->widgetRightOfTray);
+        RECT trayRect{};
+        if (!app->tray || !GetWindowRect(app->tray, &trayRect)) return 0;
+        const int targetX = app->dragStartX + (pt.x - app->dragStartCursorX);
+        const float scale = app->taskbarDpi > 0 ? app->taskbarDpi / 96.0f : 1.0f;
+        const int offset = anchor::OffsetFromX(
+            targetX, trayRect.left, trayRect.right, app->layout.w, scale,
+            app->widgetRightOfTray, Rounded(ui::kGapFromTray));
         if (offset != app->settings.offset) {
           app->settings.offset = offset;
           UpdatePosition(*app, true);
@@ -3472,7 +3539,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       SetCapture(hwnd);
       app->dragging = true;
       app->dragMoved = 0;
-      app->dragStartOffset = app->settings.offset;
+      app->dragStartX = app->x;
       app->dragStartCursorX = GET_X_LPARAM(lParam) + app->x;
       if (!app->settings.locked) SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
       return 0;
@@ -3653,6 +3720,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     Log(L"TaskbarCreated");
     app->taskbar = nullptr;
     app->tray = nullptr;
+    app->taskbarBusy.clear();
+    app->taskbarBusyFor = nullptr;
+    app->taskbarBusyForeground = nullptr;
+    app->taskbarBusyTick = 0;
+    app->collisionLogged = false;
     app->coverScanTick = 0;
     app->coverScanForeground = nullptr;
     AddTrayIcon(*app);
@@ -3792,6 +3864,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
     DeleteCriticalSection(&app.sampleLock);
   }
   if (mutex) CloseHandle(mutex);
+  app.uia.Reset();
   CoUninitialize();
   return 0;
 }
