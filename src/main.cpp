@@ -1,4 +1,4 @@
-// Taskbar Pulse - CPU, GPU, memory and network at a glance, living in the Windows 11 taskbar.
+// Quietick - CPU, GPU, memory, network and ACPI thermal zone at a glance, in the taskbar.
 //
 // Design notes
 //  * One small layered top-level window, re-positioned against the taskbar's
@@ -69,9 +69,9 @@ using Microsoft::WRL::ComPtr;
 
 // Small helpers
 
-static constexpr wchar_t kAppName[] = L"Taskbar Pulse";
+static constexpr wchar_t kAppName[] = L"Quietick";
 static constexpr wchar_t kVersion[] = L"1.1.5";
-static constexpr wchar_t kWndClass[] = L"TaskbarPulse.Widget";
+static constexpr wchar_t kWndClass[] = L"Quietick.Widget";
 
 static const UINT WM_APP_SAMPLE = WM_APP + 10;
 static const UINT WM_APP_TRAY = WM_APP + 11;
@@ -91,7 +91,7 @@ static void Log(const wchar_t* fmt, ...) {
   DWORD n = GetTempPathW(MAX_PATH, dir);
   if (!n) return;
   wchar_t path[MAX_PATH];
-  swprintf_s(path, L"%sTaskbarPulse.log", dir);
+  swprintf_s(path, L"%sQuietick.log", dir);
   HANDLE file = CreateFileW(path, FILE_APPEND_DATA,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -189,7 +189,10 @@ struct Theme {
   D2D1_COLOR_F shadow = Rgba(0, 0, 0, 0.18f);
 };
 
-static std::wstring ConfigDir() {
+static constexpr wchar_t kIniSection[] = L"Quietick";
+static constexpr wchar_t kLegacyIniSection[] = L"TaskbarPulse";
+
+static std::wstring ConfigBaseDir() {
   PWSTR base = nullptr;
   std::wstring dir;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &base))) {
@@ -200,12 +203,19 @@ static std::wstring ConfigDir() {
     GetTempPathW(MAX_PATH, tmp);
     dir = tmp;
   }
-  dir += L"\\TaskbarPulse";
+  return dir;
+}
+
+static std::wstring ConfigDir() {
+  std::wstring dir = ConfigBaseDir() + L"\\Quietick";
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir;
 }
 
 static std::wstring ConfigPath() { return ConfigDir() + L"\\settings.ini"; }
+static std::wstring LegacyConfigPath() {
+  return ConfigBaseDir() + L"\\TaskbarPulse\\settings.ini";
+}
 
 static void ClampThresholds(Settings& s) {
   for (int i = 0; i < 3; ++i) {
@@ -224,45 +234,56 @@ static int NearestInterval(int ms) {
   return best;
 }
 
-static void LoadSettings(Settings& s) {
+static bool LoadSettings(Settings& s) {
   std::wstring path = ConfigPath();
-  s.showCpu = GetPrivateProfileIntW(L"TaskbarPulse", L"ShowCpu", 1, path.c_str()) != 0;
-  s.showGpu = GetPrivateProfileIntW(L"TaskbarPulse", L"ShowGpu", 1, path.c_str()) != 0;
-  s.showRam = GetPrivateProfileIntW(L"TaskbarPulse", L"ShowRam", 1, path.c_str()) != 0;
-  s.showNet = GetPrivateProfileIntW(L"TaskbarPulse", L"ShowNet", 1, path.c_str()) != 0;
-  s.showBars = GetPrivateProfileIntW(L"TaskbarPulse", L"ShowBars", 1, path.c_str()) != 0;
-  s.showTemps = GetPrivateProfileIntW(L"TaskbarPulse", L"ShowTemps", 0, path.c_str()) != 0;
-  s.borderless = GetPrivateProfileIntW(L"TaskbarPulse", L"Borderless", 0, path.c_str()) != 0;
-  s.locked = GetPrivateProfileIntW(L"TaskbarPulse", L"Locked", 0, path.c_str()) != 0;
-  s.intervalMs = GetPrivateProfileIntW(L"TaskbarPulse", L"IntervalMs", 1000, path.c_str());
-  s.offset = GetPrivateProfileIntW(L"TaskbarPulse", L"Offset", 0, path.c_str());
+  const wchar_t* section = kIniSection;
+  bool migrated = false;
+  if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    const std::wstring legacy = LegacyConfigPath();
+    if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      path = legacy;
+      section = kLegacyIniSection;
+      migrated = true;
+    }
+  }
+  s.showCpu = GetPrivateProfileIntW(section, L"ShowCpu", 1, path.c_str()) != 0;
+  s.showGpu = GetPrivateProfileIntW(section, L"ShowGpu", 1, path.c_str()) != 0;
+  s.showRam = GetPrivateProfileIntW(section, L"ShowRam", 1, path.c_str()) != 0;
+  s.showNet = GetPrivateProfileIntW(section, L"ShowNet", 1, path.c_str()) != 0;
+  s.showBars = GetPrivateProfileIntW(section, L"ShowBars", 1, path.c_str()) != 0;
+  s.showTemps = GetPrivateProfileIntW(section, L"ShowTemps", 0, path.c_str()) != 0;
+  s.borderless = GetPrivateProfileIntW(section, L"Borderless", 0, path.c_str()) != 0;
+  s.locked = GetPrivateProfileIntW(section, L"Locked", 0, path.c_str()) != 0;
+  s.intervalMs = GetPrivateProfileIntW(section, L"IntervalMs", 1000, path.c_str());
+  s.offset = GetPrivateProfileIntW(section, L"Offset", 0, path.c_str());
   // Offset is how far the widget has been dragged from the tray. Clamp
   // corrupt values; Compute relocates any offset that would cover a button.
   s.offset = std::clamp(s.offset, 0, anchor::kMaxOffsetDip);
 
-  const int legacyWarn = GetPrivateProfileIntW(L"TaskbarPulse", L"WarnPct", 70, path.c_str());
-  const int legacyCrit = GetPrivateProfileIntW(L"TaskbarPulse", L"CriticalPct", 90, path.c_str());
+  const int legacyWarn = GetPrivateProfileIntW(section, L"WarnPct", 70, path.c_str());
+  const int legacyCrit = GetPrivateProfileIntW(section, L"CriticalPct", 90, path.c_str());
   const wchar_t* warnKeys[3] = {L"WarnCpu", L"WarnGpu", L"WarnRam"};
   const wchar_t* critKeys[3] = {L"CritCpu", L"CritGpu", L"CritRam"};
   for (int i = 0; i < 3; ++i) {
-    s.warnPct[i] = GetPrivateProfileIntW(L"TaskbarPulse", warnKeys[i], legacyWarn, path.c_str());
-    s.critPct[i] = GetPrivateProfileIntW(L"TaskbarPulse", critKeys[i], legacyCrit, path.c_str());
+    s.warnPct[i] = GetPrivateProfileIntW(section, warnKeys[i], legacyWarn, path.c_str());
+    s.critPct[i] = GetPrivateProfileIntW(section, critKeys[i], legacyCrit, path.c_str());
   }
 
   wchar_t luid[32] = L"0";
-  GetPrivateProfileStringW(L"TaskbarPulse", L"GpuLuid", L"0", luid, 32, path.c_str());
+  GetPrivateProfileStringW(section, L"GpuLuid", L"0", luid, 32, path.c_str());
   s.gpuLuid = wcstoull(luid, nullptr, 16);
   if (s.intervalMs < 250) s.intervalMs = 250;
   if (s.intervalMs > 10000) s.intervalMs = 10000;
   s.intervalMs = NearestInterval(s.intervalMs);
   if (!s.showCpu && !s.showGpu && !s.showRam && !s.showNet) s.showCpu = true;
   ClampThresholds(s);
+  return migrated;
 }
 
 static void SaveSettings(const Settings& s) {
   std::wstring path = ConfigPath();
   auto put = [&](const wchar_t* key, int value) {
-    WritePrivateProfileStringW(L"TaskbarPulse", key, std::to_wstring(value).c_str(), path.c_str());
+    WritePrivateProfileStringW(kIniSection, key, std::to_wstring(value).c_str(), path.c_str());
   };
   put(L"ShowCpu", s.showCpu);
   put(L"ShowGpu", s.showGpu);
@@ -282,13 +303,15 @@ static void SaveSettings(const Settings& s) {
   }
   wchar_t luid[32];
   swprintf_s(luid, L"%llx", s.gpuLuid);
-  WritePrivateProfileStringW(L"TaskbarPulse", L"GpuLuid", luid, path.c_str());
+  WritePrivateProfileStringW(kIniSection, L"GpuLuid", luid, path.c_str());
 }
 
 // Autostart
 
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* kRunValue = L"TaskbarPulse";
+static const wchar_t* kRunValue = L"Quietick";
+static const wchar_t* kLegacyRunValue = L"TaskbarPulse";
+static const wchar_t* kLegacyRunValueSpaced = L"Taskbar Pulse";
 
 static std::wstring ExePath() {
   std::wstring path(MAX_PATH, L'\0');
@@ -303,15 +326,17 @@ static std::wstring ExePath() {
   }
 }
 
-static bool AutostartEnabled() {
+static bool RunValueExists(const wchar_t* valueName) {
   HKEY key;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
   wchar_t buf[1024];
   DWORD size = sizeof(buf) - sizeof(wchar_t);
-  bool found = RegQueryValueExW(key, kRunValue, nullptr, nullptr, (BYTE*)buf, &size) == ERROR_SUCCESS;
+  bool found = RegQueryValueExW(key, valueName, nullptr, nullptr, (BYTE*)buf, &size) == ERROR_SUCCESS;
   RegCloseKey(key);
   return found;
 }
+
+static bool AutostartEnabled() { return RunValueExists(kRunValue); }
 
 static void SetAutostart(bool on) {
   HKEY key;
@@ -330,6 +355,24 @@ static void SetAutostart(bool on) {
     RegDeleteValueW(key, kRunValue);
   }
   RegCloseKey(key);
+}
+
+// Carry an existing TaskbarPulse / Taskbar Pulse autostart entry over to the new
+// value name, so an upgrade does not leave a stale path or both entries behind.
+static void MigrateLegacyAutostart() {
+  const wchar_t* legacyNames[] = {kLegacyRunValue, kLegacyRunValueSpaced};
+  bool foundLegacy = false;
+  for (const wchar_t* name : legacyNames) {
+    if (RunValueExists(name)) foundLegacy = true;
+  }
+  if (!foundLegacy) return;
+  const bool current = RunValueExists(kRunValue);
+  HKEY key;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+    for (const wchar_t* name : legacyNames) RegDeleteValueW(key, name);
+    RegCloseKey(key);
+  }
+  if (!current) SetAutostart(true);
 }
 
 // Theme
@@ -1261,7 +1304,7 @@ bool Renderer::PaintSettings(HWND hwnd, int x, int y, const Theme& theme, const 
     target_->FillRoundedRectangle(rr, brush_.Get());
   };
 
-  DrawTextAt(title_.Get(), L"Taskbar Pulse", body.left + 18.0f * s, (float)L.title.bottom - 11.0f * s,
+  DrawTextAt(title_.Get(), L"Quietick", body.left + 18.0f * s, (float)L.title.bottom - 11.0f * s,
              220.0f * s, theme.text);
   if (hover == CTL_CLOSE) fillRound(L.closeBtn, 6.0f * s, theme.menuHover);
   {
@@ -3109,7 +3152,7 @@ static void UpdateTrayTip(App& app) {
     swprintf_s(netLine, L"\nNET \x2193 %ls/s  \x2191 %ls/s", down, up);
   }
   wchar_t line[192];
-  swprintf_s(line, L"Taskbar Pulse %ls\nCPU %d%%%ls  GPU %ls  RAM %d%%%ls", kVersion,
+  swprintf_s(line, L"Quietick %ls\nCPU %d%%%ls  GPU %ls  RAM %d%%%ls", kVersion,
              (int)std::lround(app.sample.cpu), temps ? tempSuffix(app.sample.cpuTemp).c_str() : L"",
              gpuText, (int)std::lround(app.sample.ram), netLine);
   if (app.trayTip == line) return;
@@ -3831,7 +3874,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   SetProcessDpiAwarenessContext((DPI_AWARENESS_CONTEXT)-4);
   Log(L"dpi set");
 
-  HANDLE mutex = CreateMutexW(nullptr, TRUE, L"TaskbarPulse.SingleInstance");
+  HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Quietick.SingleInstance");
   if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) return 0;
 
   HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -3845,8 +3888,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   app.stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   app.wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
-  LoadSettings(app.settings);
-  Log(L"settings loaded");
+  const bool migratedConfig = LoadSettings(app.settings);
+  if (migratedConfig) SaveSettings(app.settings);
+  MigrateLegacyAutostart();
+  Log(L"settings loaded migrated=%d", migratedConfig ? 1 : 0);
   // First run: start with Windows so the widget is there after a reboot.
   bool firstRun = GetFileAttributesW(ConfigPath().c_str()) == INVALID_FILE_ATTRIBUTES;
   if (firstRun) SetAutostart(true);
@@ -3874,14 +3919,14 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   mc.lpfnWndProc = MenuProc;
   mc.hInstance = instance;
   mc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  mc.lpszClassName = L"TaskbarPulse.Menu";
+  mc.lpszClassName = L"Quietick.Menu";
   if (!RegisterClassExW(&mc)) return 1;
 
   WNDCLASSEXW sc{sizeof(sc)};
   sc.lpfnWndProc = SettingsProc;
   sc.hInstance = instance;
   sc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  sc.lpszClassName = L"TaskbarPulse.Settings";
+  sc.lpszClassName = L"Quietick.Settings";
   if (!RegisterClassExW(&sc)) return 1;
 
   app.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
@@ -3892,12 +3937,12 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int) {
   Log(L"window %p", app.hwnd); LogMem(L"after window");
 
   app.menuHwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                                 L"TaskbarPulse.Menu", L"", WS_POPUP, 0, 0, 10, 10, nullptr,
+                                 L"Quietick.Menu", L"", WS_POPUP, 0, 0, 10, 10, nullptr,
                                  nullptr, instance, &app);
   if (!app.menuHwnd) return 1;
 
   app.settingsHwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                                     L"TaskbarPulse.Settings", L"Taskbar Pulse", WS_POPUP, 0, 0, 10,
+                                     L"Quietick.Settings", L"Quietick", WS_POPUP, 0, 0, 10,
                                      10, nullptr, nullptr, instance, &app);
   if (!app.settingsHwnd) return 1;
   g_fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,

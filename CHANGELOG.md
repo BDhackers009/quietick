@@ -2,6 +2,7 @@
 
 ## 1.1.5
 
+- Renamed the project to Quietick across the executable, window classes, settings path, tray tooltip and repository. Existing Taskbar Pulse settings and Start with Windows entry migrate automatically on first launch.
 - ACPI thermal-zone readings are validated per zone. Impossible values, sentinels and a zone that stays flat through a real CPU load are shown as a dash instead of a fake temperature. The setting is now labelled "Show ACPI thermal zone", the thermal column keeps its width while showing a dash, and the tray tooltip names the ACPI zone.
 - Added synthetic thermal-classifier tests to the build.
 - Placement now avoids Start, Search and the task buttons: the widget picks the nearest gap wide enough for it, and a stale offset from another monitor or DPI no longer pushes it over icons. Dragging snaps around buttons instead of parking over them.

@@ -43,7 +43,7 @@ if ($LASTEXITCODE -ne 0) { throw "anchor test failed ($LASTEXITCODE)" }
 & rc.exe /nologo /fo "$build\app.res" "$src\app.rc"
 if ($LASTEXITCODE -ne 0) { throw "rc failed ($LASTEXITCODE)" }
 
-$exe = Join-Path $root "TaskbarPulse.exe"
+$exe = Join-Path $root "Quietick.exe"
 & cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE `
   /Fo"$build\main.obj" /Fe"$exe" "$src\main.cpp" "$build\app.res" `
   /link /SUBSYSTEM:WINDOWS /MANIFEST:NO /INCREMENTAL:NO /DEPENDENTLOADFLAG:0x800

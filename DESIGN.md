@@ -1,4 +1,4 @@
-# Taskbar Pulse design direction
+# Quietick design direction
 
 This is a Windows taskbar instrument, not a dashboard. It should read as a piece of the operating system that Microsoft could have shipped, only denser and calmer.
 

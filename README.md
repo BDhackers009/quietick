@@ -1,13 +1,13 @@
-<h1 align="center">Taskbar Pulse</h1>
+<h1 align="center">Quietick</h1>
 
 <p align="center">
   <b>CPU, GPU, memory, network and ACPI thermal zone, in your taskbar.</b><br>
-  A 328 KB native widget. No installer, no runtime, no telemetry.
+  A 329 KB native widget. No installer, no runtime, no telemetry.
 </p>
 
 <p align="center">
-  <a href="../../actions/workflows/build.yml"><img src="https://github.com/BDhackers009/taskbar-pulse/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/BDhackers009/taskbar-pulse" alt="Release"></a>
+  <a href="../../actions/workflows/build.yml"><img src="https://github.com/BDhackers009/quietick/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/BDhackers009/quietick" alt="Release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2011-0078D4" alt="Platform">
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C" alt="C++20">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="License">
@@ -23,12 +23,12 @@
 </p>
 
 <p align="center">
-  <a href="docs/taskbarpulse_ui.png"><img src="docs/taskbarpulse_ui.png" alt="Taskbar Pulse widget, right-click menu and settings" width="100%"></a>
+  <a href="docs/quietick_ui.png"><img src="docs/quietick_ui.png" alt="Quietick widget, right-click menu and settings" width="100%"></a>
 </p>
 
 ## What is this?
 
-A native Windows 11 taskbar widget for CPU, GPU, memory, network and the ACPI thermal zone. It is one C++20 executable built on Win32 and Direct2D, with no installer, runtime, admin rights, kernel drivers or telemetry.
+Quietick (quiet + tick) is a native Windows 11 taskbar widget for CPU, GPU, memory, network and the ACPI thermal zone. It is one C++20 executable built on Win32 and Direct2D, with no installer, runtime, admin rights, kernel drivers or telemetry.
 
 Built with AI assistance, then reviewed, tested and benchmarked by hand.
 
@@ -52,9 +52,9 @@ Built with AI assistance, then reviewed, tested and benchmarked by hand.
 
 Measured on a laptop with Windows 11 26H2 at 1920×1200 and 125% scaling, one minute after launch with all metrics enabled.
 
-| | Taskbar Pulse | TrafficMonitor Lite 1.86 |
+| | Quietick | TrafficMonitor Lite 1.86 |
 | --- | --- | --- |
-| Download | **328 KB, one exe** | 1.92 MB exe |
+| Download | **329 KB, one exe** | 1.92 MB exe |
 | Private memory | **about 10 MB** | 12.0 MB |
 | CPU at 1 s | **about 0.4% of one core** | 0.63% |
 | Temperature | **ACPI thermal zone** | none |
@@ -63,11 +63,13 @@ Private memory is the private working set. CPU is the process's total processor 
 
 ## Install
 
-Download `TaskbarPulse.exe` from the [latest release](../../releases/latest) and run it. There is no installer.
+Download `Quietick.exe` from the [latest release](../../releases/latest) and run it. There is no installer.
 
-It adds itself to the current user's Run key. Turn **Start with Windows** off in Settings to remove it. Settings live in `%APPDATA%\TaskbarPulse\settings.ini`.
+It adds itself to the current user's Run key. Turn **Start with Windows** off in Settings to remove it. Settings live in `%APPDATA%\Quietick\settings.ini`.
 
-Windows may warn that the publisher is unknown because the exe is unsigned. The release notes list the SHA-256. Choose **More info > Run anyway**, or run `Unblock-File .\TaskbarPulse.exe` first.
+Upgrading from Taskbar Pulse: the first launch copies existing settings to `%APPDATA%\Quietick\settings.ini` and moves the Start with Windows entry to Quietick. The old `%APPDATA%\TaskbarPulse` folder is left untouched as a backup.
+
+Windows may warn that the publisher is unknown because the exe is unsigned. The release notes list the SHA-256. Choose **More info > Run anyway**, or run `Unblock-File .\Quietick.exe` first.
 
 ## Usage
 
@@ -99,7 +101,7 @@ Visual Studio with the C++ toolset and the Windows 11 SDK.
 .\build.ps1
 ```
 
-The output is `TaskbarPulse.exe`, statically linked. The script also runs the contrast, thermal, and anchor regression tests. Every push builds in GitHub Actions, and a `v*` tag publishes a release with the exe and SHA-256.
+The output is `Quietick.exe`, statically linked. The script also runs the contrast, thermal, and anchor regression tests. Every push builds in GitHub Actions, and a `v*` tag publishes a release with the exe and SHA-256.
 
 ## License
 
