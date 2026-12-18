@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <optional>
 
 namespace anchor {
@@ -43,6 +44,33 @@ struct Outcome {
   Reason reason = Reason::None;
 };
 
+// Offset is a small nudge away from the tray, not a free position on the bar.
+// A stale or corrupt persisted value (seen at ~1000) can otherwise strand the
+// widget over Start/Search or against the far edge on a larger monitor.
+constexpr int kMaxOffsetDip = 200;
+constexpr int kEdgeMarginPx = 2;
+
+// Shell-owned surfaces that can sit over the taskbar during Start, Search and
+// flyouts, plus TabTip's touch handwriting canvas. None is a fullscreen app:
+// treating one as a cover would hide the widget until it is dismissed. Shared
+// by the foreground and z-order cover checks so the two cannot drift apart.
+inline bool IsShellSurface(const wchar_t* cls) {
+  if (!cls) return false;
+  static const wchar_t* kExact[] = {
+      L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
+      L"ForegroundStaging", L"XamlExplorerHostIslandWindow",
+      L"TopLevelWindowForOverflowXamlIsland", L"Wnd_StartFeed",
+      L"Windows.UI.Core.CoreWindow"};
+  for (const wchar_t* shell : kExact)
+    if (std::wcscmp(cls, shell) == 0) return true;
+  // These shell classes append an instance GUID. The handwriting canvas is
+  // the common stuck-fullscreen false positive; match its prefix so any
+  // suffix is covered.
+  if (!std::wcsncmp(cls, L"ShellHandwritingCanvas", 22)) return true;
+  if (!std::wcsncmp(cls, L"DesktopFlyoutHostClass.", 23)) return true;
+  return false;
+}
+
 inline Outcome Compute(const Input& in) {
   if (!in.hasTray) return {std::nullopt, Reason::NoAnchor};
   if (in.tray.right <= in.tray.left || in.tray.bottom <= in.tray.top)
@@ -52,13 +80,20 @@ inline Outcome Compute(const Input& in) {
     return {std::nullopt, Reason::NoAnchor};
 
   const int barH = in.bar.bottom - in.bar.top;
-  const int gapPx = std::max(0, in.gapPx);
-  int h = in.contentH;
+  // Cap the effective gap at roughly one widget width. Offset is a nudge from
+  // the tray; without this, an oversized value drags the widget into the
+  // search area or clamps it to the far edge of a large external monitor.
+  const int gapPx = std::clamp(in.gapPx, 0, std::max(in.widgetW, 64));
+  // Reserve kEdgeMarginPx at the top and bottom to match the y clamp below,
+  // so the widget fits even the compact 30 px taskbar instead of overflowing.
+  const int maxH = std::max(0, barH - 2 * kEdgeMarginPx);
+  int h = std::min(in.contentH, maxH);
   if (in.borderless) {
     const int full = barH - in.insetPx;
-    if (full > h) h = full;
+    if (full > h) h = full;  // grow toward the bar edges
+    if (h > maxH) h = maxH;  // but never overflow the bar
   }
-  const int offsetY = in.borderless ? (h - in.contentH) / 2 : 0;
+  const int offsetY = in.borderless ? std::max(0, (h - in.contentH) / 2) : 0;
 
   Result r;
   r.h = h;
@@ -66,8 +101,8 @@ inline Outcome Compute(const Input& in) {
 
   const int minX = in.bar.left + 4;
   const int maxX = in.bar.right - in.widgetW - 4;
-  const int minY = in.bar.top + 2;
-  const int maxY = in.bar.bottom - h - 2;
+  const int minY = in.bar.top + kEdgeMarginPx;
+  const int maxY = in.bar.bottom - h - kEdgeMarginPx;
 
   if (in.horizontal) {
     // The tray hugs the nearer end of the bar. An exact tie uses the high-end
@@ -128,7 +163,7 @@ inline int DragGap(int startOffsetDip, int startCursorX, int cursorX, float scal
   if (!(scale > 0.0f)) scale = 1.0f;
   const int delta = widgetRightOfTray ? cursorX - startCursorX : startCursorX - cursorX;
   const int offset = startOffsetDip + (int)std::lround(delta / scale);
-  return std::clamp(offset, 0, 4000);
+  return std::clamp(offset, 0, kMaxOffsetDip);
 }
 
 }  // namespace anchor

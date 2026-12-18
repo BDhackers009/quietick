@@ -78,9 +78,12 @@ int main() {
   Expect("negative-origin bar",
          Make(Box{-1920, 0, 0, 48}, Box{-120, 0, 0, 48}, true, 228, 32, 6), -354, 8, 32, 0);
 
-  // Clips on a 30 px bar: the max clamp wins.
-  Expect("small bar clips", Make(Box{0, 0, 1920, 30}, Box{1800, 0, 1920, 30}, true, 228, 32, 6),
-         1566, -4, 32, 0);
+  // A compact 30 px bar must contain the widget, not push it above the bar.
+  Expect("compact 30 px bar fits",
+         Make(Box{0, 0, 1920, 30}, Box{1800, 0, 1920, 30}, true, 228, 32, 6), 1566, 2, 26, 0);
+  Expect("compact 30 px bar borderless fits",
+         Make(Box{0, 0, 1920, 30}, Box{1800, 0, 1920, 30}, true, 228, 32, 6, true, 2), 1566, 2,
+         26, 0);
 
   // Max wins when the widget is wider than the bar.
   Expect("widget wider than bar",
@@ -101,11 +104,15 @@ int main() {
          32, 0);
   Expect("gap 40", Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 40), 1532, 8,
          32, 0);
-  Expect("gap 4000 hits min clamp",
-         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000), 4, 8, 32, 0);
-  Expect("upgrade borderless offset 4000",
-         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000, true, 8), 4, 4,
+  Expect("oversized gap capped near tray",
+         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000), 1344, 8, 32, 0);
+  Expect("oversized gap capped near tray borderless",
+         Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, 4000, true, 8), 1344, 4,
          40, 4);
+  // The user's persisted Offset=1006 scaled to 125%: the pure cap must still
+  // keep the widget beside the tray even if no caller-side clamp ran.
+  Expect("stale offset 1006 at 125% capped near tray",
+         Make(Box{0, 0, 2400, 60}, Box{2250, 0, 2400, 60}, true, 285, 40, 1262), 1680, 10, 40, 0);
 
   Expect("negative gap clamped",
          Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, -100), 1572, 8, 32, 0);
@@ -170,12 +177,29 @@ int main() {
   Check(anchor::DragGap(0, 100, 110, 1.0f, false) == 0, "LTR outward drag clamps at zero");
   Check(anchor::DragGap(0, 100, 90, 1.0f, true) == 0, "RTL outward drag clamps at zero");
   Check(anchor::DragGap(0, 100, 100, 1.0f, false) == 0, "zero drag delta");
-  Check(anchor::DragGap(4000, 100, 1000, 1.0f, true) == 4000, "drag clamps at 4000");
+  Check(anchor::DragGap(4000, 100, 1000, 1.0f, true) == anchor::kMaxOffsetDip,
+        "drag clamps at max offset");
   Check(anchor::DragGap(0, 100, 89, 1.25f, false) == 9, "drag rounds at 125%");
   const int readBack = anchor::DragGap(0, 100, 90, 1.0f, false);
   Expect("drag gap reproduces x",
          Make(Box{0, 0, 1920, 48}, Box{1800, 0, 1920, 48}, true, 228, 32, readBack), 1562, 8, 32,
          0);
+
+  // The shell-surface predicate is shared by both cover checks. The real
+  // handwriting canvas appends a GUID to the class name; exact shell classes
+  // must not become prefix matches, and normal apps must not be skipped.
+  Check(anchor::IsShellSurface(L"ShellHandwritingCanvas_8C5F4F1E-2C3B-4A6D-9E8F-0A1B2C3D4E5F"),
+        "handwriting canvas with GUID is a shell surface");
+  Check(anchor::IsShellSurface(L"ShellHandwritingCanvas"), "bare handwriting canvas is a shell surface");
+  Check(anchor::IsShellSurface(L"DesktopFlyoutHostClass.ABC123"), "flyout host is a shell surface");
+  Check(anchor::IsShellSurface(L"Shell_TrayWnd"), "tray is a shell surface");
+  Check(anchor::IsShellSurface(L"Windows.UI.Core.CoreWindow"), "core window is a shell surface");
+  Check(!anchor::IsShellSurface(L"Chrome_WidgetWin_1"), "normal app is not a shell surface");
+  Check(!anchor::IsShellSurface(L"MyShellHandwritingCanvasWindow"),
+        "handwriting class must be a prefix, not a substring");
+  Check(!anchor::IsShellSurface(L"Shell_TrayWnd2"), "exact classes are not prefix matches");
+  Check(!anchor::IsShellSurface(L""), "empty class is not a shell surface");
+  Check(!anchor::IsShellSurface(nullptr), "null class is not a shell surface");
 
   std::printf("anchor tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

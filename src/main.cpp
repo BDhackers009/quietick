@@ -232,6 +232,9 @@ static void LoadSettings(Settings& s) {
   s.locked = GetPrivateProfileIntW(L"TaskbarPulse", L"Locked", 0, path.c_str()) != 0;
   s.intervalMs = GetPrivateProfileIntW(L"TaskbarPulse", L"IntervalMs", 1000, path.c_str());
   s.offset = GetPrivateProfileIntW(L"TaskbarPulse", L"Offset", 0, path.c_str());
+  // Offset is a nudge from the tray. A stale or corrupt value from a previous
+  // session/monitor can otherwise strand the widget over the search area.
+  s.offset = std::clamp(s.offset, 0, anchor::kMaxOffsetDip);
 
   const int legacyWarn = GetPrivateProfileIntW(L"TaskbarPulse", L"WarnPct", 70, path.c_str());
   const int legacyCrit = GetPrivateProfileIntW(L"TaskbarPulse", L"CriticalPct", 90, path.c_str());
@@ -2121,16 +2124,9 @@ static bool FullscreenOnTaskbarMonitor(App& app) {
   if (!IsWindowVisible(fg)) return false;
   wchar_t cls[64] = {};
   GetClassNameW(fg, cls, 64);
-  // Shell surfaces sit over the taskbar during Start, Search and flyouts; they
-  // are not apps that should make the widget disappear.
-  static const wchar_t* kShellClasses[] = {
-      L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
-      L"ForegroundStaging", L"XamlExplorerHostIslandWindow",
-      L"TopLevelWindowForOverflowXamlIsland", L"Wnd_StartFeed",
-      L"Windows.UI.Core.CoreWindow"};
-  for (const wchar_t* shell : kShellClasses)
-    if (!wcscmp(cls, shell)) return false;
-  if (!wcsncmp(cls, L"DesktopFlyoutHostClass.", 23)) return false;
+  // Shell surfaces during Start/Search/flyouts and the touch handwriting
+  // canvas are not apps that should make the widget disappear.
+  if (anchor::IsShellSurface(cls)) return false;
   RECT wr{};
   if (!GetWindowRect(fg, &wr)) return false;
   MONITORINFO mi{};
@@ -2177,14 +2173,7 @@ static BOOL CALLBACK CoverProc(HWND hwnd, LPARAM param) {
   if (!IsWindowVisible(hwnd) || hwnd == s->self) return TRUE;
   wchar_t cls[64] = {};
   GetClassNameW(hwnd, cls, 64);
-  static const wchar_t* kShellClasses[] = {
-      L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
-      L"ForegroundStaging", L"XamlExplorerHostIslandWindow",
-      L"TopLevelWindowForOverflowXamlIsland", L"Wnd_StartFeed",
-      L"Windows.UI.Core.CoreWindow"};
-  for (const wchar_t* shell : kShellClasses)
-    if (!wcscmp(cls, shell)) return TRUE;
-  if (!wcsncmp(cls, L"DesktopFlyoutHostClass.", 23)) return TRUE;
+  if (anchor::IsShellSurface(cls)) return TRUE;
   RECT wr{};
   if (!GetWindowRect(hwnd, &wr)) return TRUE;
   const RECT& m = s->monitor;
@@ -3591,6 +3580,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       // result until the next scan.
       app->coverScanTick = 0;
       app->coverScanForeground = nullptr;
+      // Offset is relative to the tray on a particular monitor/DPI. Once that
+      // changes, a persisted offset has a different pixel meaning, so drop it
+      // and re-anchor next to the tray instead of drifting over Start/Search.
+      if (app->settings.offset != 0) {
+        app->settings.offset = 0;
+        SaveSettings(app->settings);
+      }
       if (msg == WM_DISPLAYCHANGE) RefreshAdapterList(*app);
       if (app->settingsOpen) {
         HideSettings(*app);
