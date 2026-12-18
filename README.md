@@ -1,8 +1,8 @@
 <h1 align="center">Taskbar Pulse</h1>
 
 <p align="center">
-  <b>CPU, GPU, memory, network and temperature, in your taskbar.</b><br>
-  A 309 KB native widget. No installer, no runtime, no telemetry.
+  <b>CPU, GPU, memory, network and ACPI thermal zone, in your taskbar.</b><br>
+  A 328 KB native widget. No installer, no runtime, no telemetry.
 </p>
 
 <p align="center">
@@ -28,17 +28,17 @@
 
 ## What is this?
 
-A native Windows 11 taskbar widget for CPU, GPU, memory, network and the ACPI thermal zone. It is one C++20 exe built on Win32 and Direct2D, with no installer, runtime, admin rights or telemetry.
+A native Windows 11 taskbar widget for CPU, GPU, memory, network and the ACPI thermal zone. It is one C++20 executable built on Win32 and Direct2D, with no installer, runtime, admin rights, kernel drivers or telemetry.
 
 Built with AI assistance, then reviewed, tested and benchmarked by hand.
 
 ## Features
 
-- CPU, GPU, RAM and the ACPI thermal zone, with fixed columns. The thermal zone is off by default and shows a dash when the firmware value is missing or implausible.
+- CPU, GPU, RAM and a validated ACPI thermal zone, with fixed columns. The thermal zone is off by default; an unavailable, out-of-range or implausible reading shows a stable dash instead of a number.
 - Network up and down from the interface Windows actually routes through.
-- Per-metric warning and critical colours.
+- Per-metric warning and critical colours, held briefly before they fire.
 - Multi-GPU support: automatic or pinned to one adapter.
-- Taskbar-native: drag, lock, borderless; follows light/dark, DPI, Explorer restarts and virtual desktops.
+- Taskbar-native placement: keeps clear of Start, Search and the task buttons when a free gap fits, and snaps around them when dragged. Drag, lock and borderless modes; follows light/dark, DPI, compact 30 px bars, right-to-left taskbars, Explorer restarts and virtual desktops.
 - Readable on any accent, with contrast-checked check marks and switches.
 - Keyboard settings with Tab, arrows, Space and Esc.
 
@@ -50,14 +50,16 @@ Built with AI assistance, then reviewed, tested and benchmarked by hand.
 
 ## Benchmarks
 
-Measured on a laptop with Windows 11 26H2 at 1920×1200 and 125% scaling, one minute after launch.
+Measured on a laptop with Windows 11 26H2 at 1920×1200 and 125% scaling, one minute after launch with all metrics enabled.
 
 | | Taskbar Pulse | TrafficMonitor Lite 1.86 |
 | --- | --- | --- |
-| Download | **309 KB, one exe** | 1.92 MB exe |
-| Private memory | **about 9 MB** | 12.0 MB |
+| Download | **328 KB, one exe** | 1.92 MB exe |
+| Private memory | **about 10 MB** | 12.0 MB |
 | CPU at 1 s | **about 0.4% of one core** | 0.63% |
 | Temperature | **ACPI thermal zone** | none |
+
+Private memory is the private working set. CPU is the process's total processor time over a 60 s run at the default 1 s sample interval.
 
 ## Install
 
@@ -69,9 +71,11 @@ Windows may warn that the publisher is unknown because the exe is unsigned. The 
 
 ## Usage
 
-Right-click the widget for the menu. Drag it along the taskbar, lock it, or make it borderless.
+Right-click the widget for the menu. Drag it along the taskbar (unlock in Settings first), lock it, or make it borderless. Placement picks the nearest free taskbar gap wide enough for the widget instead of covering buttons; dragging snaps around buttons. On a bar with no gap wide enough it falls back to its preferred spot.
 
 Settings apply live. Tab moves between controls, arrows change a value, Space or Enter activates one, and Esc closes.
+
+The ACPI thermal zone is opt-in. It reads firmware thermal zones rather than a CPU core sensor; a dash means the reading is missing, out of range, or looked like a fixed placeholder during real CPU load.
 
 ## Compatibility
 
@@ -81,8 +85,8 @@ GPU usage comes from the WDDM counters. Some VMs and RDP sessions do not expose 
 
 ## Known limitations
 
-- Only the primary taskbar is supported.
-- The widget is a topmost overlay drawn above the taskbar, not a taskbar band built into Windows. Placement now keeps it clear of Start, Search and the task buttons when a free gap fits; dragging snaps around buttons instead of parking on them. On a full taskbar with no gap wide enough for the widget it falls back to its preferred spot and can overlap a button.
+- Only the primary taskbar is supported; vertical taskbars are not.
+- The widget is a topmost overlay drawn above the taskbar, not a taskbar band built into Windows. Placement keeps it clear of Start, Search and the task buttons when a free gap fits; on a full taskbar with no gap wide enough for the widget it can overlap a button. Opening or closing apps animates the centered button group, so a brief overlap can happen during that animation.
 - While Start or Search is open, Windows puts the taskbar above every window, so the widget is covered.
 - The temperature is the warmest trusted ACPI thermal zone, not a core sensor. Values outside 0.5–125 °C, and a zone that stays completely flat through a sustained CPU load, are shown as a dash rather than a number. Accuracy and update rate vary by OEM. Verified on an Acer Predator PHN16-72, which exposed one zone (`\_TZ.TZ00`); an offset against HWiNFO or Core Temp was not measured.
 - The network column follows the default-route interface only; a second NIC or a host-only VM network is not added in.
@@ -95,7 +99,7 @@ Visual Studio with the C++ toolset and the Windows 11 SDK.
 .\build.ps1
 ```
 
-The output is `TaskbarPulse.exe`, statically linked. The script also runs the contrast and anchor regression tests. Every push builds in GitHub Actions, and a `v*` tag publishes a release with the exe and SHA-256.
+The output is `TaskbarPulse.exe`, statically linked. The script also runs the contrast, thermal, and anchor regression tests. Every push builds in GitHub Actions, and a `v*` tag publishes a release with the exe and SHA-256.
 
 ## License
 
