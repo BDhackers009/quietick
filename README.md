@@ -22,9 +22,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p align="center">
-  <a href="docs/quietick_ui.png"><img src="docs/quietick_ui.png" alt="Quietick widget, right-click menu and settings" width="100%"></a>
-</p>
+https://github.com/user-attachments/assets/835f55c9-79d4-42db-b8d1-3ed0be2c9fe1
 
 ## What is this?
 
