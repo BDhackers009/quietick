@@ -194,6 +194,8 @@ int main() {
   Check(anchor::IsShellSurface(L"DesktopFlyoutHostClass.ABC123"), "flyout host is a shell surface");
   Check(anchor::IsShellSurface(L"Shell_TrayWnd"), "tray is a shell surface");
   Check(anchor::IsShellSurface(L"Windows.UI.Core.CoreWindow"), "core window is a shell surface");
+  Check(anchor::IsShellSurface(L"ShellUXFrameWindowClass"),
+        "search host frame is a shell surface");
   Check(!anchor::IsShellSurface(L"Chrome_WidgetWin_1"), "normal app is not a shell surface");
   Check(!anchor::IsShellSurface(L"MyShellHandwritingCanvasWindow"),
         "handwriting class must be a prefix, not a substring");

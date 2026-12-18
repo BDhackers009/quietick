@@ -60,7 +60,7 @@ inline bool IsShellSurface(const wchar_t* cls) {
       L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
       L"ForegroundStaging", L"XamlExplorerHostIslandWindow",
       L"TopLevelWindowForOverflowXamlIsland", L"Wnd_StartFeed",
-      L"Windows.UI.Core.CoreWindow"};
+      L"Windows.UI.Core.CoreWindow", L"ShellUXFrameWindowClass"};
   for (const wchar_t* shell : kExact)
     if (std::wcscmp(cls, shell) == 0) return true;
   // These shell classes append an instance GUID. The handwriting canvas is
