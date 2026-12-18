@@ -47,6 +47,7 @@
 #include "resource.h"
 #include "taskbar_anchor.h"
 #include "theme_color.h"
+#include "thermal_classifier.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -521,9 +522,10 @@ class Sampler {
 
     s.gpu = SampleGpu(s.gpus, &s.gpuCount);
     if (readTemp || g_debug) {
-      s.cpuTemp = ReadThermal();
+      s.cpuTemp = ReadThermal(s.cpu);
     } else {
       CloseTemp();
+      thermalClassifier_.Reset();
       s.cpuTemp = -1.0f;
     }
     if (readNet) ReadNet(s, intervalMs);
@@ -692,12 +694,27 @@ class Sampler {
     }
   }
 
-  float ReadThermal() {
-    if (!StartTemp()) return -1.0f;
+  float ReadThermal(float cpuPct) {
+    std::vector<thermal::ZoneInput> zones;
+    auto finish = [&]() -> float {
+      const thermal::Decision d = thermalClassifier_.Update(WallSeconds(), cpuPct, zones);
+      if (g_debug) {
+        for (const thermal::ZoneReport& z : d.zones) {
+          Log(L"thermal zone %ls c=%.1f status=%d reason=%ls samples=%d span=%.1fs busy=%.1fs range=%.1f..%.1f",
+              z.name.c_str(), z.celsius, (int)z.status, thermal::ReasonText(z.reason), z.samples,
+              z.spanSec, z.busySec, z.minC, z.maxC);
+        }
+        Log(L"thermal decision status=%d reason=%ls temp=%.1f zone=%ls", (int)d.status,
+            thermal::ReasonText(d.reason), d.celsius, d.zone.c_str());
+      }
+      return d.status == thermal::Status::Valid ? d.celsius : -1.0f;
+    };
+
+    if (!StartTemp()) return finish();
     if (PdhCollectQueryData(tempQuery_) != ERROR_SUCCESS) {
       CloseTemp();
       nextTempRetry_ = GetTickCount64() + 30000;
-      return -1.0f;
+      return finish();
     }
     DWORD size = 0, count = 0;
     PDH_STATUS status = PdhGetFormattedCounterArrayW(tempCounter_, PDH_FMT_DOUBLE, &size, &count, nullptr);
@@ -706,34 +723,32 @@ class Sampler {
       status = PdhGetFormattedCounterArrayW(tempCounter_, PDH_FMT_DOUBLE, &size, &count,
                                             (PDH_FMT_COUNTERVALUE_ITEM_W*)thermalBuf_.data());
     }
-    if (status != ERROR_SUCCESS) return -1.0f;
+    if (status != ERROR_SUCCESS) return finish();
 
     auto* items = (PDH_FMT_COUNTERVALUE_ITEM_W*)thermalBuf_.data();
-    if (g_debug && !loggedThermalZones_) {
-      bool loggedAny = false;
-      for (DWORD i = 0; i < count; ++i) {
-        if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA &&
-            items[i].FmtValue.CStatus != PDH_CSTATUS_NEW_DATA)
-          continue;
-        const double kelvin = thermalTenths_ ? items[i].FmtValue.doubleValue / 10.0
-                                             : items[i].FmtValue.doubleValue;
-        Log(L"thermal zone %ls = %.1f C", items[i].szName, kelvin - 273.15);
-        loggedAny = true;
-      }
-      if (loggedAny) loggedThermalZones_ = true;
-    }
-    double warmest = -1.0;
+    zones.reserve(count);
     for (DWORD i = 0; i < count; ++i) {
-      if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA &&
-          items[i].FmtValue.CStatus != PDH_CSTATUS_NEW_DATA)
-        continue;
-      if (items[i].FmtValue.doubleValue > warmest) warmest = items[i].FmtValue.doubleValue;
+      thermal::ZoneInput z;
+      z.name = items[i].szName ? items[i].szName : L"";
+      const bool valid = items[i].FmtValue.CStatus == PDH_CSTATUS_VALID_DATA ||
+                         items[i].FmtValue.CStatus == PDH_CSTATUS_NEW_DATA;
+      if (valid) {
+        z.valid = true;
+        z.kelvin = thermalTenths_ ? items[i].FmtValue.doubleValue / 10.0
+                                  : items[i].FmtValue.doubleValue;
+      }
+      zones.push_back(std::move(z));
     }
-    if (warmest <= 0.0) return -1.0f;
-    double kelvin = thermalTenths_ ? warmest / 10.0 : warmest;
-    double celsius = kelvin - 273.15;
-    if (celsius < -20.0 || celsius > 130.0) return -1.0f;
-    return (float)celsius;
+    return finish();
+  }
+
+  static double WallSeconds() {
+    FILETIME ft{};
+    GetSystemTimePreciseAsFileTime(&ft);
+    ULARGE_INTEGER u{};
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (double)u.QuadPart / 10000000.0;
   }
 
   // Task Manager semantics: sum each engine's utilisation across processes,
@@ -851,7 +866,7 @@ class Sampler {
   bool thermalTenths_ = true;
   std::vector<BYTE> buffer_;
   std::vector<BYTE> thermalBuf_;
-  bool loggedThermalZones_ = false;
+  thermal::Classifier thermalClassifier_;
   ULONGLONG gpuBaselineTick_ = 0;
   int gpuCollectMisses_ = 0;
   ULONGLONG nextGpuRetry_ = 0;
@@ -1298,7 +1313,7 @@ bool Renderer::PaintSettings(HWND hwnd, int x, int y, const Theme& theme, const 
     target_->DrawEllipse(dot, brush_.Get(), std::max(1.0f, 1.1f * s));
   };
   switchRow(L.barsRow, L.barsSwitch, L"Show load bars", view.bars);
-  switchRow(L.tempRow, L.tempSwitch, L"Show thermal zone temp", view.temps);
+  switchRow(L.tempRow, L.tempSwitch, L"Show ACPI thermal zone", view.temps);
   switchRow(L.lockRow, L.lockSwitch, L"Lock position", view.locked);
   switchRow(L.borderRow, L.borderSwitch, L"Borderless", view.borderless);
   switchRow(L.autoRow, L.autoSwitch, L"Start with Windows", view.autostart);
@@ -1537,7 +1552,6 @@ struct App {
   int lastPaintCpuTemp = -999;
   wchar_t lastNetDown[16] = L"";
   wchar_t lastNetUp[16] = L"";
-  bool tempsAvailable = false;
 
   struct MetricAlert {
     int level = 0;          // 0 = normal, 1 = warning, 2 = critical
@@ -1683,8 +1697,9 @@ static void RebuildLayout(App& app) {
   }
 
   float tempW = 0.0f;
-  if (app.settings.showCpu && app.settings.showTemps && app.tempsAvailable) {
-    // Three digits so 100°C and above still fit.
+  if (app.settings.showCpu && app.settings.showTemps) {
+    // Keep the same column width whether the zone shows a value or a dash,
+    // so an unknown or suspect reading never resizes the widget.
     TextMetrics tm = app.renderer.Measure(labelFmt, L"110\x00B0");
     tempW = tm.width + 4.0f * scale;
   }
@@ -1862,10 +1877,13 @@ bool Renderer::Paint(HWND hwnd, int x, int y, const Layout& L, const Theme& them
     else if (alert[metric] == 1)
       valueColor = theme.warn;
     bool tempShown = false;
-    if (L.showTemps && metric == 0 && sample.cpuTemp >= 0.0f) {
+    if (L.showTemps && metric == 0) {
       tempShown = true;
       wchar_t tbuf[8];
-      swprintf_s(tbuf, L"%d\x00B0", (int)std::lround(sample.cpuTemp));
+      if (sample.cpuTemp >= 0.0f)
+        swprintf_s(tbuf, L"%d\x00B0", (int)std::lround(sample.cpuTemp));
+      else
+        wcscpy_s(tbuf, L"\x2014");
       TextMetrics lm = Measure(labelFormat(), labels[metric]);
       TextMetrics tm = Measure(labelFormat(), tbuf);
       float total = lm.width + 4.0f * s + tm.width;
@@ -3068,14 +3086,13 @@ static LRESULT CALLBACK SettingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 // Tray icon + menu
 
 static void UpdateTrayTip(App& app) {
-  auto tempSuffix = [](float t) {
-    std::wstring s;
-    if (t >= 0.0f) {
-      wchar_t b[16];
-      swprintf_s(b, L" %d\x00B0", (int)std::lround(t));
-      s = b;
-    }
-    return s;
+  auto tempSuffix = [](float t) -> std::wstring {
+    wchar_t b[32];
+    if (t >= 0.0f)
+      swprintf_s(b, L" %d\x00B0 ACPI zone", (int)std::lround(t));
+    else
+      swprintf_s(b, L" \x2014 ACPI zone");
+    return b;
   };
   wchar_t gpuText[16];
   if (app.gpuShown < 0.0f)
@@ -3103,7 +3120,7 @@ static void UpdateTrayTip(App& app) {
   nid.hWnd = app.hwnd;
   nid.uID = 1;
   nid.uFlags = NIF_TIP;
-  wcscpy_s(nid.szTip, line);
+  wcsncpy_s(nid.szTip, line, _TRUNCATE);
   Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
@@ -3675,13 +3692,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       UpdateGpuSample(*app, false);
       UpdateAlerts(*app);
       app->hasSample = true;
-
-      const bool anyTemp = s.cpuTemp >= 0.0f;
-      if (app->settings.showTemps && anyTemp != app->tempsAvailable) {
-        app->tempsAvailable = anyTemp;
-        app->laidOut = false;
-        UpdatePosition(*app, true);
-      }
 
       if (!app->visible) UpdatePosition(*app, false);
       if (app->visible) {

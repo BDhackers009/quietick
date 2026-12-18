@@ -29,6 +29,12 @@ if ($LASTEXITCODE -ne 0) { throw "contrast test build failed ($LASTEXITCODE)" }
 if ($LASTEXITCODE -ne 0) { throw "contrast test failed ($LASTEXITCODE)" }
 
 & cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W3 `
+  /Fo"$build\thermal_test.obj" /Fe"$build\thermal_test.exe" "$root\tests\thermal_test.cpp"
+if ($LASTEXITCODE -ne 0) { throw "thermal test build failed ($LASTEXITCODE)" }
+& "$build\thermal_test.exe"
+if ($LASTEXITCODE -ne 0) { throw "thermal test failed ($LASTEXITCODE)" }
+
+& cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W3 `
   /Fo"$build\anchor_test.obj" /Fe"$build\anchor_test.exe" "$root\tests\anchor_test.cpp"
 if ($LASTEXITCODE -ne 0) { throw "anchor test build failed ($LASTEXITCODE)" }
 & "$build\anchor_test.exe"
