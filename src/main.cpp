@@ -1425,8 +1425,8 @@ bool Renderer::PaintSettings(HWND hwnd, int x, int y, const Theme& theme, const 
 // UI Automation structure events mark the cached taskbar-button list stale
 // when buttons are added, removed or reordered, so placement reacts within a
 // timer tick without polling the shell several times a minute. A periodic
-// refresh stays as a safety net for shells that do not raise the event.
-constexpr ULONGLONG kTaskbarBusyRefreshMs = 10000;
+// refresh stays as a safety net for layout changes that do not raise it.
+constexpr ULONGLONG kTaskbarBusyRefreshMs = 5000;
 static std::atomic<bool> g_taskbarBusyDirty{false};
 
 class TaskbarStructureHandler final : public IUIAutomationStructureChangedEventHandler {
@@ -2195,6 +2195,7 @@ static void RefreshTaskbarBusy(App& app, const RECT& bar) {
       app.uiaBusyRoot = root;
       app.uiaBusyHandler = handler;
       app.uiaFailedLogged = false;
+      Log(L"anchor: uia handler attached");
     } else if (!app.uiaFailedLogged) {
       Log(L"anchor: uia subscribe failed %08lX", (unsigned long)hr);
       app.uiaFailedLogged = true;
@@ -2213,7 +2214,11 @@ static void RefreshTaskbarBusy(App& app, const RECT& bar) {
     if (FAILED(items->GetElement(i, &element)) || !element) continue;
     CONTROLTYPEID type = 0;
     if (FAILED(element->get_CurrentControlType(&type))) continue;
-    if (type != UIA_ButtonControlTypeId && type != UIA_SplitButtonControlTypeId) continue;
+    // Buttons cover Start, Search, Task View and the pinned/running apps;
+    // Edit and ComboBox cover shells that expose the search field directly.
+    if (type != UIA_ButtonControlTypeId && type != UIA_SplitButtonControlTypeId &&
+        type != UIA_EditControlTypeId && type != UIA_ComboBoxControlTypeId)
+      continue;
     RECT r{};
     if (FAILED(element->get_CurrentBoundingRectangle(&r))) continue;
     if (r.right <= r.left || r.bottom <= r.top) continue;

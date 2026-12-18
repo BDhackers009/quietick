@@ -327,6 +327,24 @@ int main() {
     anchor::Input feedRtlDragged = feedRtl;
     feedRtlDragged.gapPx = 4 + feedRtlOffset;
     Expect("feed RTL drag round-trip stays at same x", feedRtlDragged, 406, 8, 32, 0, true);
+
+    // A feed whose candidate falls outside the bar falls back to the tray
+    // anchor, so the drag inversion must measure from the tray edge again.
+    anchor::Input feedFallback = Make(Box{0, 0, 1000, 48}, Box{800, 0, 1000, 48}, true, 100, 32, 6);
+    feedFallback.feeds[0] = Box{0, 0, 40, 48};
+    feedFallback.feedsCount = 1;
+    const anchor::Outcome fallbackOut = anchor::Compute(feedFallback);
+    Check(fallbackOut.result && fallbackOut.result->feedFallback,
+          "feed fallback flagged for drag edge check");
+    if (fallbackOut.result) {
+      Check(fallbackOut.result->gapEdge == 800, "feed fallback reports tray edge as gap anchor");
+      const int fallbackOffset =
+          anchor::OffsetFromX(694, fallbackOut.result->gapEdge, 100, 1.0f, false, 4);
+      anchor::Input fallbackDragged = feedFallback;
+      fallbackDragged.gapPx = 4 + fallbackOffset;
+      Expect("feed fallback drag round-trip stays at tray-anchored x", fallbackDragged, 694, 8, 32,
+             0);
+    }
   }
 
   {
