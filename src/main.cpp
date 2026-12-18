@@ -1448,6 +1448,7 @@ struct App {
   int dragStartX = 0;
   int dragMoved = 0;
   bool widgetRightOfTray = false;  // derived from the tray position; default LTR
+  int anchorEdge = 0;              // feed or tray edge the gap is measured from
   bool anchorMissing = false;
   bool feedFallbackLogged = false;
   bool collisionLogged = false;
@@ -3388,6 +3389,7 @@ static void UpdatePosition(App& app, bool force) {
     app.anchorMissing = false;
     const bool previousRight = app.widgetRightOfTray;
     app.widgetRightOfTray = placed.widgetRightOfTray;
+    app.anchorEdge = placed.gapEdge;
     if (app.widgetRightOfTray != previousRight) {
       const bool rtlStyle =
           (GetWindowLongW(app.taskbar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0;
@@ -3516,12 +3518,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         int moved = delta < 0 ? -delta : delta;
         if (moved > app->dragMoved) app->dragMoved = moved;
         if (app->settings.locked) return 0;
-        RECT trayRect{};
-        if (!app->tray || !GetWindowRect(app->tray, &trayRect)) return 0;
         const int targetX = app->dragStartX + (pt.x - app->dragStartCursorX);
         const float scale = app->taskbarDpi > 0 ? app->taskbarDpi / 96.0f : 1.0f;
         const int offset = anchor::OffsetFromX(
-            targetX, trayRect.left, trayRect.right, app->layout.w, scale,
+            targetX, app->anchorEdge, app->layout.w, scale,
             app->widgetRightOfTray, Rounded(ui::kGapFromTray));
         if (offset != app->settings.offset) {
           app->settings.offset = offset;

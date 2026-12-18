@@ -244,25 +244,114 @@ int main() {
 
   // Offset is the persisted inverse of the tray gap, derived from the placed x
   // so dragging stays smooth when collision snapping holds at a button edge.
-  Check(anchor::OffsetFromX(12, 1516, 1920, 241, 1.25f, false, 4) == 1006,
+  Check(anchor::OffsetFromX(12, 1516, 241, 1.25f, false, 4) == 1006,
         "offset inverse reproduces persisted 1006 at 125%");
-  Check(anchor::OffsetFromX(255, 1516, 1920, 241, 1.25f, false, 4) == 812,
+  Check(anchor::OffsetFromX(255, 1516, 241, 1.25f, false, 4) == 812,
         "offset inverse for crowded bar snap edge");
-  Check(anchor::OffsetFromX(126, 0, 120, 228, 1.0f, true, 4) == 2,
+  Check(anchor::OffsetFromX(126, 120, 228, 1.0f, true, 4) == 2,
         "offset inverse RTL right of tray");
-  Check(anchor::OffsetFromX(1560, 1516, 1920, 241, 1.0f, false, 4) == 0,
+  Check(anchor::OffsetFromX(1560, 1516, 241, 1.0f, false, 4) == 0,
         "offset inverse clamps at zero near tray");
-  Check(anchor::OffsetFromX(-4000, 1516, 1920, 241, 1.0f, false, 4) == anchor::kMaxOffsetDip,
+  Check(anchor::OffsetFromX(-4000, 1516, 241, 1.0f, false, 4) == anchor::kMaxOffsetDip,
         "offset inverse clamps at max offset");
-  const int dragBack = anchor::OffsetFromX(255, 1516, 1920, 241, 1.25f, false, 4);
+  const int dragBack = anchor::OffsetFromX(255, 1516, 241, 1.25f, false, 4);
   Expect("drag offset reproduces snapped x",
          Make(Box{0, 1140, 1920, 1200}, Box{1516, 1140, 1920, 1200}, true, 241, 40,
               (int)std::lround((4 + dragBack) * 1.25f)),
          255, 1150, 40, 0);
-  const int dragRtl = anchor::OffsetFromX(126, 0, 120, 228, 1.0f, true, 4);
+  const int dragRtl = anchor::OffsetFromX(126, 120, 228, 1.0f, true, 4);
   Expect("drag RTL offset reproduces x",
          Make(Box{0, 0, 1920, 48}, Box{0, 0, 120, 48}, true, 228, 32, 4 + dragRtl), 126, 8, 32,
          0, true);
+
+  {
+    // Iteration checks: signed coordinates, multi-box gaps and exact clearances.
+    anchor::Input top = Make(Box{0, -48, 1200, 0}, Box{1000, -48, 1200, 0}, true, 100, 32, 300);
+    top.busy.push_back({250, -48, 750, 0});
+    // Desired 600 overlaps 250-750; the right gap next to the tray is the
+    // nearest one, not the left gap at the far edge.
+    Expect("top-docked busy box snaps into gap beside tray", top, 754, -40, 32, 0);
+
+    anchor::Input neg = Make(Box{-1000, 0, 0, 48}, Box{-200, 0, 0, 48}, true, 100, 32, 500);
+    neg.busy.push_back({-800, 0, -500, 48});
+    // Desired -800 overlaps; -904 is nearer than -496.
+    Expect("negative-origin busy box avoided", neg, -904, 8, 32, 0);
+
+    anchor::Input exact = Make(Box{0, 0, 1000, 48}, Box{900, 0, 1000, 48}, true, 100, 32, 6);
+    exact.busy.push_back({0, 0, 300, 48});
+    exact.busy.push_back({500, 0, 700, 48});
+    Expect("exact four-pixel gap on both sides", exact, 794, 8, 32, 0);
+    exact.gapPx = 150;  // desired 650, nearer the right boundary at 704
+    Expect("tie-free nearest gap right", exact, 704, 8, 32, 0);
+    exact.gapPx = 180;  // desired 620: distance to 396 is 224, to 704 is 84
+    Expect("right gap still nearer at 620", exact, 704, 8, 32, 0);
+    exact.gapPx = 314;  // desired 486: blocked 397-703; 396 is closer than 704
+    Expect("left boundary wins near midpoint", exact, 396, 8, 32, 0);
+
+    anchor::Input ignored = Make(Box{0, 0, 1000, 48}, Box{900, 0, 1000, 48}, true, 100, 32, 6);
+    ignored.busy.push_back({});  // zero area
+    ignored.busy.push_back({0, 200, 800, 248});  // other row
+    Expect("zero-area and other-row boxes ignored", ignored, 794, 8, 32, 0);
+    ignored.gapPx = 600;  // desired 200, inside the 0-300 group
+    ignored.busy.push_back({0, 0, 300, 48});
+    ignored.busy.push_back({500, 0, 700, 48});
+    Expect("other-row box cannot affect horizontal placement", ignored, 304, 8, 32, 0);
+
+    anchor::Input wide = Make(Box{0, 0, 1000, 48}, Box{900, 0, 1000, 48}, true, 100, 32, 6);
+    wide.busy.push_back({300, 0, 700, 48});
+    wide.busy.push_back({350, 0, 650, 48});  // nested box
+    wide.gapPx = 200;  // desired 600 inside the nested pair, nearest boundary 704
+    Expect("nested busy boxes merge", wide, 704, 8, 32, 0);
+
+    // A Windows 10 weather feed is the gap anchor. Dragging must round-trip
+    // through the same anchor, not measure the gap to the tray instead.
+    anchor::Input feed = Make(Box{0, 0, 1000, 48}, Box{800, 0, 1000, 48}, true, 100, 32, 6);
+    feed.feeds[0] = Box{600, 0, 800, 48};
+    feed.feedsCount = 1;
+    Expect("feed anchor initial", feed, 494, 8, 32, 0);
+    const int feedEdge = anchor::Compute(feed).result->gapEdge;
+    Check(feedEdge == 600, "feed placement reports the feed edge as gap anchor");
+    const int feedOffset = anchor::OffsetFromX(494, feedEdge, 100, 1.0f, false, 4);
+    anchor::Input feedDragged = feed;
+    feedDragged.gapPx = 4 + feedOffset;
+    Expect("feed drag round-trip stays at same x", feedDragged, 494, 8, 32, 0);
+
+    // Mirror the same situation for a right-to-left bar.
+    anchor::Input feedRtl = Make(Box{0, 0, 1000, 48}, Box{0, 0, 200, 48}, true, 100, 32, 6);
+    feedRtl.feeds[0] = Box{200, 0, 400, 48};
+    feedRtl.feedsCount = 1;
+    Expect("feed RTL anchor initial", feedRtl, 406, 8, 32, 0, true);
+    const int feedRtlEdge = anchor::Compute(feedRtl).result->gapEdge;
+    Check(feedRtlEdge == 400, "feed RTL placement reports the feed edge as gap anchor");
+    const int feedRtlOffset = anchor::OffsetFromX(406, feedRtlEdge, 100, 1.0f, true, 4);
+    anchor::Input feedRtlDragged = feedRtl;
+    feedRtlDragged.gapPx = 4 + feedRtlOffset;
+    Expect("feed RTL drag round-trip stays at same x", feedRtlDragged, 406, 8, 32, 0, true);
+  }
+
+  {
+    // Offset round-trip must keep an unobstructed dragged position within
+    // one physical pixel at every supported scale, or dragging would drift.
+    const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+    bool withinOne = true;
+    int worst = 0;
+    for (float scale : scales) {
+      const int barW = (int)std::lround(1920 * scale);
+      const int trayW = (int)std::lround(160 * scale);
+      const int widgetW = (int)std::lround(193 * scale);
+      const int contentH = (int)std::lround(32 * scale);
+      for (int target = 20; target <= barW - trayW - widgetW - 20; target += 7) {
+        const int off = anchor::OffsetFromX(target, barW - trayW, widgetW, scale, false, 4);
+        const int recomputedGap = (int)std::lround((4 + off) * scale);
+        const int x = barW - trayW - recomputedGap - widgetW;
+        const int diff = std::abs(x - target);
+        worst = std::max(worst, diff);
+        if (diff > 1) withinOne = false;
+      }
+    }
+    Check(withinOne, "offset round-trip stays within one pixel at every scale");
+    if (!withinOne) std::printf("  worst offset drift: %d px\n", worst);
+  }
 
   // The shell-surface predicate is shared by both cover checks. The real
   // handwriting canvas appends a GUID to the class name; exact shell classes

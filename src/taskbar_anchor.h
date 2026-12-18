@@ -41,6 +41,9 @@ struct Result {
   bool widgetRightOfTray = false;
   bool feedFallback = false;
   bool collisionAvoided = false;
+  // The boundary the gap was measured from: a feed's near edge when one is
+  // used, otherwise the tray's edge. Drag inversion must use the same edge.
+  int gapEdge = 0;
 };
 
 enum class Reason { None, NoAnchor };
@@ -180,6 +183,7 @@ inline Outcome Compute(const Input& in) {
     const int count = std::min(2, std::max(0, in.feedsCount));
     int chosen = -1;
     bool feedFallback = false;
+    int gapEdge = r.widgetRightOfTray ? in.tray.right : in.tray.left;
     if (!r.widgetRightOfTray) {
       for (int i = 0; i < count; ++i)
         if (in.feeds[i].left <= in.tray.left &&
@@ -187,10 +191,12 @@ inline Outcome Compute(const Input& in) {
           chosen = i;
       if (chosen >= 0) {
         const int candidate = in.feeds[chosen].left - gapPx - in.widgetW;
-        if (candidate >= minX && candidate <= maxX)
+        if (candidate >= minX && candidate <= maxX) {
           x = candidate;
-        else
+          gapEdge = in.feeds[chosen].left;
+        } else {
           feedFallback = true;
+        }
       }
     } else {
       for (int i = 0; i < count; ++i)
@@ -199,13 +205,16 @@ inline Outcome Compute(const Input& in) {
           chosen = i;
       if (chosen >= 0) {
         const int candidate = in.feeds[chosen].right + gapPx;
-        if (candidate >= minX && candidate <= maxX)
+        if (candidate >= minX && candidate <= maxX) {
           x = candidate;
-        else
+          gapEdge = in.feeds[chosen].right;
+        } else {
           feedFallback = true;
+        }
       }
     }
     r.feedFallback = feedFallback;
+    r.gapEdge = gapEdge;
     const int widgetY = in.bar.top + (barH - h) / 2;
     // Keep the widget in the free space on its side of the tray. A stale or
     // monitor-dependent offset can otherwise land it over Start, Search or the
@@ -235,13 +244,14 @@ inline Outcome Compute(const Input& in) {
   return {r, Reason::None};
 }
 
-// Inverse of the tray-gap formula: the persisted offset that places the widget
-// at widgetX. Used while dragging once placement can snap around task buttons.
-inline int OffsetFromX(int widgetX, int trayLeft, int trayRight, int widgetW, float scale,
+// Inverse of the gap formula: the persisted offset that places the widget at
+// widgetX relative to gapEdge (the active feed edge or the tray edge). Used
+// while dragging once placement can snap around task buttons.
+inline int OffsetFromX(int widgetX, int gapEdge, int widgetW, float scale,
                        bool widgetRightOfTray, int baseGapDip) {
   if (!(scale > 0.0f)) scale = 1.0f;
   const int gapPx =
-      widgetRightOfTray ? widgetX - trayRight : trayLeft - widgetX - widgetW;
+      widgetRightOfTray ? widgetX - gapEdge : gapEdge - widgetX - widgetW;
   const int gapDip = (int)std::lround(gapPx / scale);
   return std::clamp(gapDip - baseGapDip, 0, kMaxOffsetDip);
 }
